@@ -3,7 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-<title>Sala de Telas</title>
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' https: wss:; font-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'">
+<title>TelaNexo</title>
+<link rel="icon" type="image/png" href="assets/favicon.png">
 <style>
   :root {
     --bg: #080a0f;
@@ -334,7 +337,7 @@
     box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
   }
   .tile.big { grid-column: 1 / -1; }
-  .tile video { width: 100%; display: block; aspect-ratio: 16/9; max-height: calc(100vh - 190px); object-fit: contain; background: #000; }
+  .tile video { width: 100%; height: auto; display: block; aspect-ratio: auto; max-height: calc(100vh - 190px); object-fit: contain; background: #000; }
   .tag {
     position: absolute;
     left: 12px;
@@ -365,6 +368,7 @@
   .tile:hover .ctl { opacity: 1; }
   @media (hover: none) { .ctl { opacity: 1; } }
   .ctl button { padding: 8px 12px; background: rgba(11, 13, 18, 0.8); border: 1px solid rgba(255, 255, 255, 0.15); font-size: 14px; box-shadow: none; }
+  .ctl .tile-volume { width: 92px; accent-color: var(--acc); cursor: pointer; }
 
   .empty { display: grid; place-items: center; min-height: 52vh; text-align: center; color: var(--mut); padding: 20px; }
   .empty-icon {
@@ -416,6 +420,8 @@
   .field { display: grid; gap: 6px; margin-bottom: 14px; }
   .field label { font-size: 13px; color: var(--mut); }
   .field select, .field input[type=number] { width: 100%; }
+  #refreshDiagnostics { width: 100%; min-height: 40px; }
+  #diagnosticsOutput { margin: 0; padding: 10px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-2); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; font: 11px/1.5 ui-monospace, Consolas, monospace; max-height: 220px; overflow: auto; }
   .chk { display: flex; align-items: center; gap: 10px; font-size: 14px; margin-bottom: 14px; cursor: pointer; }
   .chk input { width: 16px; height: 16px; accent-color: var(--acc); }
 
@@ -437,17 +443,90 @@
   @media (max-width: 768px) {
     .top { padding: 10px 12px; gap: 6px; }
     .side { display: none; position: fixed; right: 0; top: 56px; bottom: 0; width: 250px; z-index: 15; }
-    .side.open { display: block; }
+    .side.open { display:flex; }
     #togglePeople { display: inline-flex !important; }
     .dock { width: calc(100vw - 24px); justify-content: center; }
     .dock button#startShare, .dock button#stopShare { flex: 1; }
   }
   #togglePeople { display: none; }
+
+  /* Refinamento visual: identidade própria e microinterações */
+  .card { position:relative; overflow:hidden; background:linear-gradient(150deg,rgba(22,27,44,.96),rgba(13,17,29,.96)); border-color:rgba(151,143,255,.16); box-shadow:0 28px 80px rgba(0,0,0,.55),inset 0 1px 0 rgba(255,255,255,.035); }
+  .card::before { content:""; position:absolute; width:220px; height:220px; right:-125px; top:-145px; border-radius:50%; background:radial-gradient(circle,rgba(124,105,255,.22),transparent 70%); pointer-events:none; }
+  .card > * { position:relative; }
+  .brand-pill { box-shadow:0 0 24px rgba(99,102,241,.12); }
+  .card h1 { letter-spacing:-.045em; }
+  .full-btn { min-height:48px; border-radius:13px; letter-spacing:-.01em; }
+  .full-btn:hover:not(:disabled) { box-shadow:0 10px 28px rgba(99,102,241,.3); }
+  .avatar-ring { box-shadow:0 0 0 5px rgba(255,255,255,.025),0 12px 34px rgba(115,91,255,.22); }
+  .field-group input, .join-row input { background:rgba(10,15,27,.8); border-color:rgba(148,163,184,.16); }
+  .join-row button, .card button.sec { border-color:rgba(148,163,184,.14); }
+  .app .top { background:rgba(12,16,27,.92); backdrop-filter:blur(18px); border-bottom:1px solid rgba(148,163,184,.12); }
+  .dock { background:rgba(12,16,27,.94); backdrop-filter:blur(18px); border-top:1px solid rgba(148,163,184,.12); }
+  .dock button, .top button { transition:transform .18s ease,border-color .18s ease,filter .18s ease; }
+  .dock button:hover, .top button:hover { transform:translateY(-2px); }
+  .side { background:rgba(15,20,33,.94); }
+  .empty-icon { filter:drop-shadow(0 8px 22px rgba(117,99,255,.28)); }
+  @media (max-width:600px) { .card { padding:26px 21px; border-radius:21px; } }
+
+
+  /* Painel de colaboração e chat */
+  .side { width:320px; min-width:280px; display:flex; flex-direction:column; overflow:hidden; }
+  .side-tabs { display:flex; gap:6px; padding:12px 12px 0; }
+  .side-tabs button.active { background:rgba(99,102,241,.22); border-color:rgba(129,120,255,.4); }
+  .side-tabs button { flex:1; padding:9px 10px; font-size:13px; }
+  .side-panel { min-height:0; overflow:auto; flex:1; padding:12px; }
+  #chatPanel { display:flex; flex-direction:column; padding:0; overflow:hidden; }
+  .chat-head { padding:12px 14px; color:var(--mut); font-size:12px; border-bottom:1px solid var(--border); }
+  .chat-messages { flex:1; overflow:auto; padding:12px; display:flex; flex-direction:column; gap:10px; min-height:180px; }
+  .chat-empty { margin:auto; text-align:center; color:var(--mut); font-size:13px; padding:20px; }
+  .chat-msg { max-width:94%; align-self:flex-start; background:var(--surface-2); border:1px solid var(--border); border-radius:14px 14px 14px 4px; padding:9px 11px; overflow-wrap:anywhere; }
+  .chat-msg.mine { align-self:flex-end; background:rgba(99,102,241,.16); border-color:rgba(129,120,255,.25); border-radius:14px 14px 4px 14px; }
+  .chat-meta { color:var(--mut); font-size:11px; margin-bottom:4px; }
+  .chat-body { font-size:13px; white-space:pre-wrap; line-height:1.45; }
+  .chat-attachment { display:block; max-width:100%; max-height:210px; border-radius:9px; margin-top:7px; }
+  .chat-attachment.image-preview { cursor:zoom-in; transition:filter .18s ease,transform .18s ease; }
+  .chat-attachment.image-preview:hover { filter:brightness(1.08); transform:scale(1.01); }
+  .chat-file { display:flex; gap:8px; align-items:center; padding:8px; background:rgba(0,0,0,.16); border-radius:9px; margin-top:7px; font-size:12px; }
+  .image-lightbox { position:fixed; inset:0; z-index:10000; display:flex; align-items:center; justify-content:center; overflow:hidden; padding:68px 28px 30px; background:rgba(3,5,12,.94); backdrop-filter:blur(14px); }
+  .image-lightbox.hidden { display:none; }
+  .image-lightbox img { display:block; max-width:min(92vw,1500px); max-height:82vh; object-fit:contain; border-radius:12px; box-shadow:0 24px 90px rgba(0,0,0,.6); transform:translate(var(--zoom-x,0px),var(--zoom-y,0px)) scale(var(--zoom,1)); transform-origin:center center; transition:transform .12s ease; user-select:none; -webkit-user-drag:none; cursor:zoom-in; }
+  .image-lightbox.is-zoomed img { cursor:grab; transition:none; }
+  .image-lightbox.is-dragging img { cursor:grabbing; }
+  .image-viewer-toolbar { position:absolute; top:14px; right:16px; z-index:2; display:flex; align-items:center; gap:6px; padding:6px; border:1px solid rgba(255,255,255,.14); border-radius:14px; background:rgba(18,23,36,.94); box-shadow:0 10px 35px rgba(0,0,0,.38); }
+  .image-viewer-toolbar button { min-width:38px; height:36px; padding:0 10px; border:1px solid rgba(255,255,255,.1); border-radius:9px; background:rgba(255,255,255,.07); color:#f8fafc; font-size:17px; cursor:pointer; }
+  .image-viewer-toolbar button:hover { background:rgba(129,120,255,.25); }
+  .image-viewer-toolbar .zoom-level { min-width:52px; color:#d7d9e5; text-align:center; font-size:12px; font-variant-numeric:tabular-nums; }
+  .image-viewer-toolbar .image-lightbox-close { width:38px; min-width:38px; height:36px; margin-left:4px; border-radius:9px; color:#fff; font-size:22px; background:rgba(239,68,68,.16); border-color:rgba(248,113,113,.25); }
+  .image-viewer-hint { position:absolute; bottom:16px; left:50%; transform:translateX(-50%); color:rgba(226,232,240,.72); font-size:11px; padding:7px 11px; border-radius:20px; background:rgba(18,23,36,.7); pointer-events:none; white-space:nowrap; }
+  @media(max-width:600px) { .image-viewer-toolbar { top:10px; right:10px; gap:4px; padding:4px; } .image-viewer-toolbar button { min-width:32px; height:32px; padding:0 7px; } .image-lightbox { padding:60px 12px 24px; } .image-lightbox img { max-width:96vw; max-height:78vh; } }
+  .chat-compose { padding:10px; border-top:1px solid var(--border); display:grid; gap:8px; }
+  .chat-compose textarea { width:100%; resize:vertical; min-height:42px; max-height:110px; background:var(--surface-2); color:var(--txt); border:1px solid var(--border); border-radius:11px; padding:10px; font:inherit; outline:none; }
+  .chat-actions { display:flex; align-items:center; gap:6px; }
+  .chat-actions button { padding:8px 10px; font-size:12px; }
+  .chat-actions .send-chat { margin-left:auto; }
+  .chat-hint { color:var(--mut); font-size:10px; }
+  .chat-progress { height:3px; background:var(--surface-3); border-radius:5px; overflow:hidden; }
+  .chat-progress > i { display:block; height:100%; width:0; background:linear-gradient(90deg,var(--acc),#a78bfa); }
+  .field input[type=color] { width:100%; height:42px; padding:4px; }
+  @media(max-width:768px){ .side { width:min(360px,92vw); } }
+
 </style>
 </head>
 <body>
 
 <div id="toasts"></div>
+<div id="imageLightbox" class="image-lightbox hidden" role="dialog" aria-modal="true" aria-label="Visualização da imagem">
+  <div class="image-viewer-toolbar" role="toolbar" aria-label="Controles de imagem">
+    <button id="imageZoomOut" type="button" title="Diminuir zoom" aria-label="Diminuir zoom">−</button>
+    <span id="imageZoomLevel" class="zoom-level">100%</span>
+    <button id="imageZoomIn" type="button" title="Aumentar zoom" aria-label="Aumentar zoom">＋</button>
+    <button id="imageZoomReset" type="button" title="Ajustar à tela" aria-label="Ajustar à tela">⤢</button>
+    <button id="imageLightboxClose" class="image-lightbox-close" type="button" aria-label="Fechar visualização" title="Fechar">×</button>
+  </div>
+  <img id="imageLightboxImg" alt="Imagem compartilhada em tamanho ampliado" draggable="false">
+  <div class="image-viewer-hint">Roda do mouse para zoom · Arraste para mover · Esc para fechar</div>
+</div>
 
 <!-- Tela de Erro Fatal -->
 <div id="fatal" class="auth-wrap hidden">
@@ -458,18 +537,15 @@
   </div>
 </div>
 
-<!-- Tela Inicial Unificada: Foto + Nome + Criar ou Entrar na Sala -->
+<!-- Etapa 1: Perfil -->
 <div id="lobby" class="auth-wrap hidden">
-  <div class="card">
-    <div class="brand-pill">🖥️ SALA DE TELAS</div>
-    <h1 id="lobbyTitle">Seu Perfil na Sala</h1>
-    <p class="sub" id="lobbySub">Escolha sua foto e nome para os outros participantes verem você.</p>
-
-    <!-- Upload de Foto de Perfil -->
+  <div class="card" id="profileStep">
+    <div class="brand-pill">🖥️ TELANEXO · PERFIL</div>
+    <h1>Seu perfil</h1>
+    <p class="sub">Escolha como você aparecerá para as outras pessoas da sala.</p>
     <div class="avatar-picker">
       <div class="avatar-ring" id="avatarClick" title="Clique para escolher sua foto">
-        <div class="avatar-inner" id="avatarPreview">?</div>
-        <div class="cam-badge">📷</div>
+        <div class="avatar-inner" id="avatarPreview">?</div><div class="cam-badge">📷</div>
       </div>
       <input type="file" id="avatarInput" accept="image/*" class="hidden">
       <div class="avatar-btns">
@@ -477,14 +553,16 @@
         <button type="button" class="btn-xs btn-ghost-danger hidden" id="btnRemoveAvatar">Remover</button>
       </div>
     </div>
-
-    <!-- Campo Nome -->
     <div class="field-group">
-      <label for="nameInput">Seu Nome de Exibição</label>
+      <label for="nameInput">Seu nome de exibição</label>
       <input id="nameInput" placeholder="Ex: Alisson" maxlength="24" autocomplete="off">
     </div>
-
-    <!-- Modo 1: Sem código na URL (Criar ou Digitar Código) -->
+    <button id="profileContinue" class="full-btn">Continuar para as salas →</button>
+  </div>
+  <div class="card hidden" id="roomStep">
+    <div class="brand-pill">🖥️ TELANEXO · SALAS</div>
+    <h1 id="lobbyTitle">Entrar ou criar sala</h1>
+    <p class="sub" id="lobbySub">Crie uma sala nova ou informe o código de uma sala existente.</p>
     <div id="modeHome">
       <button id="createRoom" class="full-btn">➕ Criar nova sala</button>
       <div class="divider">ou entre com um código</div>
@@ -493,21 +571,20 @@
         <button class="sec" id="enterRoom">Entrar</button>
       </div>
     </div>
-
-    <!-- Modo 2: Código já veio no link (#CODIGO) -->
     <div id="modeDirectJoin" class="hidden">
       <button id="joinDirectBtn" class="full-btn">Entrar na sala →</button>
       <div style="text-align:center; margin-top:12px;">
         <button type="button" class="sec btn-xs" id="btnChangeRoom">Trocar sala</button>
       </div>
     </div>
+    <button type="button" class="sec full-btn" id="backToProfile" style="margin-top:14px">← Voltar ao perfil</button>
   </div>
 </div>
 
 <!-- Sala Ativa -->
 <div id="app" class="app hidden">
   <header class="top">
-    <span class="logo">🖥️ Sala de Telas</span>
+    <span class="logo">🖥️ TelaNexo</span>
     <span class="pill"><span class="dot"></span><span id="count">1</span></span>
     <button class="sec" id="copyCode" title="Copiar código">🔑 <span id="codeText"></span></button>
     <span class="spacer"></span>
@@ -533,8 +610,23 @@
       <div class="grid" id="grid"></div>
     </main>
     <aside class="side" id="side">
-      <h3 id="sideTitle">Na call · 1</h3>
-      <div id="peopleList"></div>
+      <div class="side-tabs"><button class="sec" id="tabPeople">👥 Pessoas</button><button class="sec" id="tabChat">💬 Chat <span id="chatUnread" class="hidden">•</span></button></div>
+      <section class="side-panel" id="peoplePanel"><h3 id="sideTitle">Na call · 1</h3><div id="peopleList"></div></section>
+      <section class="side-panel hidden" id="chatPanel">
+        <div class="chat-head">Mensagens da sala · envio direto entre participantes</div>
+        <div class="chat-messages" id="chatMessages"><div class="chat-empty">💬<br>As mensagens da sala aparecerão aqui.</div></div>
+        <div class="chat-compose">
+          <textarea id="chatInput" rows="1" maxlength="3000" placeholder="Escreva uma mensagem..."></textarea>
+          <div class="chat-actions">
+            <input id="chatFile" type="file" class="hidden" accept="image/*,video/*,audio/*,*/*">
+            <button class="sec" id="chatAttach" title="Enviar arquivo">📎</button>
+            <button class="sec" id="chatRecord" title="Gravar áudio">🎙️</button>
+            <span class="chat-hint" id="chatStatus">Até 20 MB por arquivo</span>
+            <button class="send-chat" id="chatSend">Enviar ➤</button>
+          </div>
+          <div class="chat-progress hidden" id="chatProgress"><i id="chatProgressBar"></i></div>
+        </div>
+      </section>
     </aside>
   </div>
 
@@ -568,12 +660,18 @@
     </div>
     <div class="field"><label for="codec">Codec de vídeo</label>
       <select id="codec">
-        <option value="video/h264" selected>H.264 (usa a placa de vídeo)</option>
+        <option value="video/h264" selected>Priorizar H.264</option>
         <option value="video/av1">AV1 (placas novas)</option>
         <option value="video/vp9">VP9 (usa mais CPU)</option>
         <option value="video/vp8">VP8 (usa mais CPU)</option>
       </select>
     </div>
+    <div class="field" id="hardwareDiagnostics">
+      <label>Diagnóstico de vídeo</label>
+      <button type="button" id="refreshDiagnostics" class="sec">Verificar aceleração e transmissão</button>
+      <pre id="diagnosticsOutput" role="status" aria-live="polite">Clique para consultar a GPU, o codec negociado, FPS/resolução e uso de CPU dos processos do TelaNexo.</pre>
+    </div>
+    <div class="field"><label for="accentColor">Cor de destaque do aplicativo</label><input type="color" id="accentColor" value="#7467f0"></div>
     <div class="field"><label for="cursor">Seta do mouse na transmissão</label>
       <select id="cursor">
         <option value="never" selected>Esconder</option>
@@ -584,6 +682,7 @@
     <label class="chk"><input type="checkbox" id="preview"> Mostrar minha própria prévia (gasta mais GPU)</label>
     <div class="field"><label for="upload">Meu upload (Mbps), dividido entre quem assiste</label>
       <input type="number" id="upload" value="15" min="2" max="1000">
+      <p class="mut">O TelaNexo reserva 20% do valor informado para evitar saturar sua conexão.</p>
     </div>
     <label class="chk"><input type="checkbox" id="audio" checked> Incluir áudio</label>
     <div class="field"><label for="audioSrc">Origem do áudio</label>
@@ -605,6 +704,33 @@
 (() => {
   const $ = id => document.getElementById(id);
   const hue = s => [...s].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 7);
+  const MAX_CHAT_FILE_BYTES = 20 * 1024 * 1024;
+  const CHAT_CHUNK_BYTES = 9000;
+  const cleanDisplayName = (value, fallback = 'Amigo') => String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ')
+    .replace(/\s+/g, ' ').trim().slice(0, 24) || fallback;
+  const safeAvatarDataUrl = value => {
+    if (typeof value !== 'string' || value.length > 100000) return null;
+    return /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(value) ? value : null;
+  };
+  const validPeerId = value => typeof value === 'string' && value.length >= 1 && value.length <= 128 && /^[A-Za-z0-9_-]+$/.test(value);
+  function validRoomPacket(packet) {
+    if (!packet || typeof packet !== 'object' || typeof packet.t !== 'string') return false;
+    if (packet.t === 'chat') return typeof packet.text === 'string' && packet.text.length <= 3000 && (!packet.messageId || (typeof packet.messageId === 'string' && packet.messageId.length <= 80));
+    if (packet.t === 'file-meta') {
+      const size = Number(packet.fileSize), chunks = Number(packet.totalChunks);
+      const idOk = typeof packet.fileId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(packet.fileId);
+      const expected = Math.max(1, Math.ceil(size / CHAT_CHUNK_BYTES));
+      return idOk && Number.isSafeInteger(size) && size >= 0 && size <= MAX_CHAT_FILE_BYTES &&
+        Number.isInteger(chunks) && chunks === expected && chunks <= 2400 &&
+        typeof packet.fileName === 'string' && packet.fileName.length <= 180 &&
+        typeof packet.fileType === 'string' && packet.fileType.length <= 120 && /^[a-z0-9.+-]+\/[a-z0-9.+*-]+$/i.test(packet.fileType);
+    }
+    if (packet.t === 'file-chunk') return typeof packet.fileId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(packet.fileId) &&
+      Number.isInteger(packet.index) && packet.index >= 0 && Number.isInteger(packet.index) &&
+      typeof packet.data === 'string' && packet.data.length <= 12000 && /^[A-Za-z0-9+/]*={0,2}$/.test(packet.data);
+    return packet.t === 'file-end';
+  }
 
   const toast = (msg, warn = false) => {
     const t = document.createElement('div');
@@ -628,16 +754,22 @@
   /* ---------- Gestão de Perfil (Foto + Nome) ---------- */
   let myAvatar = null;
   try {
-    $('nameInput').value = localStorage.getItem('nome') || '';
-    myAvatar = localStorage.getItem('avatar') || null;
+    $('nameInput').value = cleanDisplayName(localStorage.getItem('nome'), '');
+    myAvatar = safeAvatarDataUrl(localStorage.getItem('avatar'));
+    if (!myAvatar) localStorage.removeItem('avatar');
   } catch {}
 
   function updateAvatarUI() {
     const prev = $('avatarPreview');
     const nameVal = $('nameInput').value.trim();
     const initial = (nameVal[0] || '?').toUpperCase();
-    if (myAvatar) {
-      prev.innerHTML = `<img src="${myAvatar}" alt="Avatar">`;
+    prev.replaceChildren();
+    const safeAvatar = safeAvatarDataUrl(myAvatar);
+    if (safeAvatar) {
+      const image = document.createElement('img');
+      image.src = safeAvatar;
+      image.alt = 'Avatar';
+      prev.appendChild(image);
       $('btnRemoveAvatar').classList.remove('hidden');
     } else {
       prev.textContent = initial;
@@ -660,14 +792,19 @@
   $('avatarInput').onchange = e => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      toast('Selecione uma imagem válida (PNG, JPG ou WEBP).', true);
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      toast('Use uma foto PNG, JPG ou WEBP de até 5 MB.', true);
+      e.target.value = '';
       return;
     }
     const reader = new FileReader();
     reader.onload = ev => {
       const img = new Image();
       img.onload = () => {
+        if (!img.width || !img.height || img.width > 10000 || img.height > 10000) {
+          toast('A imagem tem dimensões muito grandes.', true);
+          return;
+        }
         // Redimensiona para 160x160 WebP leve para trafegar rápido no PeerJS DataChannel
         const canvas = document.createElement('canvas');
         const size = 160;
@@ -688,7 +825,7 @@
   };
 
   function saveProfile() {
-    const name = $('nameInput').value.trim() || 'Amigo';
+    const name = cleanDisplayName($('nameInput').value);
     try {
       localStorage.setItem('nome', name);
       if (myAvatar) localStorage.setItem('avatar', myAvatar);
@@ -721,9 +858,81 @@
   $('closeSettings').onclick = closeSettings;
   $('settings').onclick = e => { if (e.target === $('settings')) closeSettings(); };
   $('togglePeople').onclick = () => $('side').classList.toggle('open');
+  function showSideTab(tab) {
+    const chat = tab === 'chat';
+    $('peoplePanel').classList.toggle('hidden', chat);
+    $('chatPanel').classList.toggle('hidden', !chat);
+    $('tabPeople').classList.toggle('active', !chat);
+    $('tabChat').classList.toggle('active', chat);
+    if (chat) $('chatUnread').classList.add('hidden');
+  }
+  $('tabPeople').onclick = () => showSideTab('people');
+  $('tabChat').onclick = () => showSideTab('chat');
+  $('accentColor').value = localStorage.getItem('salaAccent') || '#7467f0';
+  function applyAccent(value) { document.documentElement.style.setProperty('--acc', value); document.documentElement.style.setProperty('--border-focus', value); localStorage.setItem('salaAccent', value); }
+  applyAccent($('accentColor').value);
+  $('accentColor').oninput = e => applyAccent(e.target.value);
+
+  $('refreshDiagnostics').onclick = async () => {
+    const output = $('diagnosticsOutput');
+    output.textContent = 'Coletando dados de GPU, WebRTC e CPU (1 s)...';
+    try {
+      const desktop = await window.desktopDiagnostics.get();
+      const gpuFeature = desktop.gpuFeatures || {};
+      const featureLines = Object.entries(gpuFeature).map(([name, status]) => `${name}: ${status}`);
+      const gpuNames = [];
+      const addGpuName = value => { if (typeof value === 'string' && value.trim() && !gpuNames.includes(value.trim())) gpuNames.push(value.trim()); };
+      const info = desktop.gpuInfo || {};
+      for (const device of [...(info.gpuDevice || []), ...(info.devices || [])]) addGpuName(device.deviceString || device.device_name || device.description || device.name);
+      const stats = [];
+      for (const [direction, calls] of [['Envio', outCalls], ['Recepção', inCalls]]) {
+        for (const call of calls.values()) {
+          if (!call.peerConnection) continue;
+          const report = await call.peerConnection.getStats();
+          const codecs = new Map();
+          report.forEach(item => { if (item.type === 'codec') codecs.set(item.id, item.mimeType); });
+          report.forEach(item => {
+            if (item.type !== 'outbound-rtp' && item.type !== 'inbound-rtp') return;
+            if ((item.kind && item.kind !== 'video') || (item.mediaType && item.mediaType !== 'video')) return;
+            if (!(item.framesPerSecond || item.frameWidth || item.frameHeight || item.codecId)) return;
+            const implementation = item.type === 'outbound-rtp' ? item.encoderImplementation : item.decoderImplementation;
+            stats.push(`${direction}: ${codecs.get(item.codecId) || 'codec não informado'} · ${item.frameWidth || '?'}×${item.frameHeight || '?'} · ${item.framesPerSecond || '?'} fps · implementação: ${implementation || 'não informada'}`);
+          });
+        }
+      }
+      const cpu = (desktop.processes || []).reduce((sum, process) => sum + process.cpuPercent, 0);
+      const memory = (desktop.processes || []).reduce((sum, process) => sum + process.memoryKiB, 0) / 1024;
+      output.textContent = [
+        `Aceleração de hardware do Electron: ${desktop.accelerationEnabled ? 'habilitada' : 'desabilitada'}`,
+        `GPU reconhecida: ${gpuNames.join(' / ') || (desktop.gpuError ? `indisponível (${desktop.gpuError})` : 'nome não informado pelo Chromium')}`,
+        `CPU dos processos TelaNexo: ${cpu.toFixed(1)}% · memória de trabalho: ${Math.round(memory).toLocaleString()} MB`,
+        ...(stats.length ? stats : ['WebRTC: sem estatísticas de vídeo disponíveis; entre em uma chamada e tente novamente.']),
+        `Recursos GPU/Chromium: ${featureLines.length ? featureLines.join(' | ') : 'não informados'}`,
+        'A confirmação de encoder por hardware depende da implementação informada pelo Chromium; se vier “não informada”, não há evidência conclusiva no WebRTC.'
+      ].join('\n');
+    } catch (error) {
+      output.textContent = `Não foi possível ler o diagnóstico: ${error.message || error}`;
+    }
+  };
   $('leaveBtn').onclick = () => { location.hash = ''; location.reload(); };
 
   $('lobby').classList.remove('hidden');
+  $('profileStep').classList.remove('hidden');
+  $('roomStep').classList.add('hidden');
+  $('profileContinue').onclick = () => {
+    saveProfile();
+    if (roomId.length === 10) {
+      $('lobby').classList.add('hidden');
+      enter(saveProfile());
+      return;
+    }
+    $('profileStep').classList.add('hidden');
+    $('roomStep').classList.remove('hidden');
+  };
+  $('backToProfile').onclick = () => {
+    $('roomStep').classList.add('hidden');
+    $('profileStep').classList.remove('hidden');
+  };
 
   if (roomId.length === 10) {
     $('modeHome').classList.add('hidden');
@@ -739,12 +948,21 @@
   } else {
     if (rawHash) toast('Código de sala inválido.', true);
     $('createRoom').onclick = () => {
-      saveProfile();
-      location.hash = 'host=' + newCode();
-      location.reload();
+      const name = saveProfile();
+      roomId = newCode();
+      isHost = true;
+      history.replaceState(null, '', '#host=' + roomId);
+      $('lobby').classList.add('hidden');
+      toast('Sua sala foi criada! Compartilhe o código com seus convidados.');
+      enter(name);
     };
     const codeIn = $('codeInput');
-    codeIn.oninput = () => { codeIn.value = normalize(codeIn.value).slice(0, 10); };
+    let autoJoinTimer = null;
+    codeIn.oninput = () => {
+      codeIn.value = normalize(codeIn.value).slice(0, 10);
+      clearTimeout(autoJoinTimer);
+      if (codeIn.value.length === 10) autoJoinTimer = setTimeout(() => enterRoom(), 250);
+    };
     const enterRoom = () => {
       const c = normalize(codeIn.value);
       if (c.length !== 10) { toast('O código da sala tem 10 letras ou números.', true); return; }
@@ -764,13 +982,15 @@
   const hubConns = new Map();
   const peerConns = new Map();
   const outCalls = new Map();
+  const inCalls = new Map();
   const tiles = new Map();
   const warned = new Set();
   let stream = null, curH = 1080, curFps = 30;
 
   function renderAvatarHtml(name, avatarUrl) {
-    if (avatarUrl) return `<img src="${avatarUrl}" alt="">`;
-    return (name[0] || '?').toUpperCase();
+    const safeAvatar = safeAvatarDataUrl(avatarUrl);
+    if (safeAvatar) return `<img src="${safeAvatar}" alt="" referrerpolicy="no-referrer">`;
+    return cleanDisplayName(name, '?').slice(0, 1).replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}[ch]));
   }
 
   function enter(name) {
@@ -846,8 +1066,9 @@
 
   function handleHostIncomingConn(conn) {
     conn.on('open', () => {
-      const name = (conn.metadata && conn.metadata.name) || 'Amigo';
-      const avatar = (conn.metadata && conn.metadata.avatar) || null;
+      if (hubConns.size >= 16) { try { conn.close(); } catch {} return; }
+      const name = cleanDisplayName(conn.metadata && conn.metadata.name);
+      const avatar = safeAvatarDataUrl(conn.metadata && conn.metadata.avatar);
       conn.lastSeen = Date.now();
       const list = [{ id: me.id, name: me.name, avatar: me.avatar }];
       hubConns.forEach((c, id) => {
@@ -866,14 +1087,21 @@
       else if (m.t === 'profile') {
         const cur = participants.get(conn.peer);
         if (cur) {
-          cur.name = m.name || cur.name;
-          cur.avatar = m.avatar || null;
+          cur.name = cleanDisplayName(m.name, cur.name);
+          cur.avatar = safeAvatarDataUrl(m.avatar);
           renderPeople();
           hubConns.forEach(c => { if (c.peer !== conn.peer) try { c.send({ t: 'profile', id: conn.peer, name: cur.name, avatar: cur.avatar }); } catch {} });
         }
       } else if (m.t === 'stop_share') {
         removeTile(conn.peer);
         hubConns.forEach(c => { if (c.peer !== conn.peer) try { c.send({ t: 'stop_share', id: conn.peer }); } catch {} });
+      } else if (m.t === 'chat' || m.t === 'file-meta' || m.t === 'file-chunk' || m.t === 'file-end') {
+        if (!validRoomPacket(m)) return;
+        const packet = { ...m, from: conn.peer, senderName: (participants.get(conn.peer) || {}).name || 'Participante' };
+        handleRoomPacket(packet);
+        // Devolve também ao remetente: o cliente usa o eco do host para
+        // inserir a própria mensagem/anexo no histórico local, igual aos demais.
+        hubConns.forEach(c => { if (c.open) { try { c.send(packet); } catch {} } });
       }
     });
     conn.on('close', () => hubDrop(conn.peer));
@@ -911,7 +1139,8 @@
       lastHub = Date.now();
       if (!m) return;
       if (m.t === 'peers') {
-        const validIds = new Set(m.list.map(p => p.id));
+        if (!Array.isArray(m.list) || m.list.length > 16) return;
+        const validIds = new Set(m.list.map(p => p && p.id).filter(validPeerId));
         [...participants.keys()].forEach(id => { if (!validIds.has(id)) removeParticipant(id, false); });
         m.list.forEach(p => addParticipant(p.id, p.name, p.avatar || null, false));
       } else if (m.t === 'joined') {
@@ -919,14 +1148,16 @@
       } else if (m.t === 'profile') {
         const cur = participants.get(m.id);
         if (cur) {
-          cur.name = m.name || cur.name;
-          cur.avatar = m.avatar || null;
+          cur.name = cleanDisplayName(m.name, cur.name);
+          cur.avatar = safeAvatarDataUrl(m.avatar);
           renderPeople();
         }
       } else if (m.t === 'left') {
         removeParticipant(m.id, true);
       } else if (m.t === 'stop_share') {
         removeTile(m.id);
+      } else if (m.t === 'chat' || m.t === 'file-meta' || m.t === 'file-chunk' || m.t === 'file-end') {
+        handleRoomPacket(m);
       }
     });
 
@@ -982,6 +1213,7 @@
     peerConns.set(conn.peer, conn);
     conn.on('data', m => {
       if (m && m.t === 'stop_share') removeTile(conn.peer);
+      else if (m && ['chat','file-meta','file-chunk','file-end'].includes(m.t)) handleRoomPacket({ ...m, from: conn.peer });
     });
     conn.on('close', () => peerConns.delete(conn.peer));
   }
@@ -993,13 +1225,194 @@
     peerConns.forEach(c => { try { if (c.open) c.send(msg); } catch {} });
   }
 
+  /* ---------- Chat e transferência de arquivos ---------- */
+  const incomingFiles = new Map();
+  let unreadChat = 0, recorder = null, recordChunks = [];
+  const formatBytes = n => n < 1024*1024 ? Math.ceil(n/1024)+' KB' : (n/1024/1024).toFixed(1)+' MB';
+  const lightbox = $('imageLightbox');
+  const lightboxImg = $('imageLightboxImg');
+  let imageZoom = 1, imagePanX = 0, imagePanY = 0, imageDrag = null;
+  function applyImageZoom() {
+    lightbox.style.setProperty('--zoom', imageZoom);
+    lightbox.style.setProperty('--zoom-x', imagePanX + 'px');
+    lightbox.style.setProperty('--zoom-y', imagePanY + 'px');
+    lightbox.classList.toggle('is-zoomed', imageZoom > 1.01);
+    $('imageZoomLevel').textContent = Math.round(imageZoom * 100) + '%';
+  }
+  function setImageZoom(next, anchorX, anchorY) {
+    const old = imageZoom;
+    imageZoom = Math.max(1, Math.min(5, next));
+    if (anchorX != null && anchorY != null && imageZoom !== old) {
+      const rect = lightboxImg.getBoundingClientRect();
+      const cx = anchorX - (rect.left + rect.width / 2);
+      const cy = anchorY - (rect.top + rect.height / 2);
+      const ratio = imageZoom / old;
+      imagePanX = (imagePanX - cx) * ratio + cx;
+      imagePanY = (imagePanY - cy) * ratio + cy;
+    }
+    if (imageZoom === 1) imagePanX = imagePanY = 0;
+    applyImageZoom();
+  }
+  function showImageLightbox(src) {
+    imageZoom = 1; imagePanX = 0; imagePanY = 0; imageDrag = null;
+    lightboxImg.src = src;
+    applyImageZoom();
+    lightbox.classList.remove('hidden');
+    $('imageZoomReset').title = 'Ajustar à tela';
+    $('imageLightboxClose').focus();
+  }
+  function closeImageLightbox() {
+    lightbox.classList.add('hidden');
+    lightboxImg.removeAttribute('src');
+    lightbox.classList.remove('is-dragging');
+    imageDrag = null;
+  }
+  $('imageZoomIn').onclick = () => setImageZoom(imageZoom + .25);
+  $('imageZoomOut').onclick = () => setImageZoom(imageZoom - .25);
+  $('imageZoomReset').onclick = () => setImageZoom(1);
+  $('imageLightboxClose').onclick = closeImageLightbox;
+  lightbox.addEventListener('click', e => { if (e.target === lightbox) closeImageLightbox(); });
+  lightbox.addEventListener('wheel', e => {
+    if (lightbox.classList.contains('hidden')) return;
+    e.preventDefault();
+    setImageZoom(imageZoom + (e.deltaY < 0 ? .15 : -.15), e.clientX, e.clientY);
+  }, { passive:false });
+  lightboxImg.addEventListener('dblclick', e => { e.preventDefault(); setImageZoom(imageZoom > 1 ? 1 : 2, e.clientX, e.clientY); });
+  lightboxImg.addEventListener('pointerdown', e => {
+    if (imageZoom <= 1.01 || e.button !== 0) return;
+    imageDrag = { x:e.clientX, y:e.clientY, panX:imagePanX, panY:imagePanY };
+    lightbox.classList.add('is-dragging');
+    lightboxImg.setPointerCapture(e.pointerId);
+  });
+  lightboxImg.addEventListener('pointermove', e => {
+    if (!imageDrag) return;
+    imagePanX = imageDrag.panX + e.clientX - imageDrag.x;
+    imagePanY = imageDrag.panY + e.clientY - imageDrag.y;
+    applyImageZoom();
+  });
+  const endImageDrag = () => { imageDrag = null; lightbox.classList.remove('is-dragging'); };
+  lightboxImg.addEventListener('pointerup', endImageDrag);
+  lightboxImg.addEventListener('pointercancel', endImageDrag);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !lightbox.classList.contains('hidden')) closeImageLightbox(); });
+
+  function addChatMessage({from, senderName, text, fileUrl, fileName, fileType, fileSize}) {
+    const box = $('chatMessages');
+    const empty = box.querySelector('.chat-empty'); if (empty) empty.remove();
+    const mine = from === me.id;
+    const msg = document.createElement('article'); msg.className = 'chat-msg' + (mine ? ' mine' : '');
+    const meta = document.createElement('div'); meta.className = 'chat-meta';
+    meta.textContent = (mine ? 'Você' : cleanDisplayName(senderName || participants.get(from)?.name || 'Participante')) + ' · ' + new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
+    msg.append(meta);
+    if (text) { const body = document.createElement('div'); body.className='chat-body'; body.textContent=text; msg.append(body); }
+    if (fileUrl) {
+      if (fileType?.startsWith('image/')) {
+        const img=document.createElement('img'); img.src=fileUrl; img.className='chat-attachment image-preview'; img.alt='Imagem compartilhada';
+        img.title='Clique para ampliar'; img.tabIndex=0;
+        const openImage=()=>showImageLightbox(fileUrl);
+        img.addEventListener('click',openImage);
+        img.addEventListener('keydown',e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();openImage();}});
+        msg.append(img);
+      }
+      else if (fileType?.startsWith('video/')) { const v=document.createElement('video'); v.src=fileUrl; v.controls=true; v.className='chat-attachment'; msg.append(v); }
+      else if (fileType?.startsWith('audio/')) { const a=document.createElement('audio'); a.src=fileUrl; a.controls=true; a.className='chat-attachment'; msg.append(a); }
+      const isVisualMedia = fileType?.startsWith('image/') || fileType?.startsWith('video/');
+      const ext = (fileName || '').match(/\.([a-z0-9]{2,5})$/i)?.[1] || (fileType?.startsWith('image/') ? 'jpg' : 'mp4');
+      const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14);
+      const safeDownloadName = isVisualMedia
+        ? `TelaNexo_${fileType.startsWith('image/') ? 'Foto' : 'Video'}_${stamp}.${ext}`
+        : (fileName || 'arquivo');
+      if (fileType?.startsWith('image/') || fileType?.startsWith('video/')) {
+        const a=document.createElement('a'); a.href=fileUrl; a.download=safeDownloadName;
+        a.className='chat-file'; a.textContent=fileType.startsWith('image/') ? '⬇ Salvar foto' : '⬇ Salvar vídeo'; msg.append(a);
+      } else {
+        const a=document.createElement('a'); a.href=fileUrl; a.download=safeDownloadName; a.className='chat-file'; a.textContent='⬇ '+(fileName||'Arquivo')+' · '+formatBytes(fileSize||0); msg.append(a);
+      }
+    }
+    box.append(msg); box.scrollTop=box.scrollHeight;
+    if (!mine && $('chatPanel').classList.contains('hidden')) { unreadChat++; $('chatUnread').textContent = unreadChat > 9 ? '9+' : '•'; $('chatUnread').classList.remove('hidden'); }
+  }
+  function sendRoomPacket(packet) {
+    if (isHost) {
+      handleRoomPacket({...packet, from:me.id, senderName:me.name});
+      hubConns.forEach(c => { if (c.open) try { c.send({...packet, from:me.id, senderName:me.name}); } catch {} });
+    } else if (hubConn?.open) hubConn.send(packet);
+    else toast('A conexão da sala caiu. Tente novamente.', true);
+  }
+  function handleRoomPacket(m) {
+    if (!validRoomPacket(m)) return;
+    if (m.t === 'chat') {
+      addChatMessage({ ...m, senderName: cleanDisplayName(m.senderName) });
+      return;
+    }
+    if (m.t === 'file-meta') {
+      if (incomingFiles.has(m.fileId)) return;
+      if (incomingFiles.size >= 3) { toast('Há transferências demais em andamento.', true); return; }
+      incomingFiles.set(m.fileId, { ...m, senderName: cleanDisplayName(m.senderName), chunks:new Array(m.totalChunks), received:0 });
+      return;
+    }
+    if (m.t === 'file-chunk') {
+      const f = incomingFiles.get(m.fileId);
+      if (!f || m.index >= f.totalChunks) return;
+      if (!f.chunks[m.index]) { f.chunks[m.index] = m.data; f.received++; }
+      if (f.received === f.totalChunks) {
+        try {
+          const binary = atob(f.chunks.join(''));
+          if (binary.length !== f.fileSize || binary.length > MAX_CHAT_FILE_BYTES) throw new Error('Tamanho inválido');
+          const bytes = new Uint8Array(binary.length);
+          for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+          const blob = new Blob([bytes], { type:f.fileType || 'application/octet-stream' });
+          const url = URL.createObjectURL(blob);
+          addChatMessage({ from:f.from, senderName:f.senderName, fileUrl:url, fileName:f.fileName, fileType:f.fileType, fileSize:f.fileSize });
+        } catch { toast('Arquivo recebido inválido ou incompleto.', true); }
+        incomingFiles.delete(m.fileId);
+      }
+    }
+  }
+  function sendChatText() {
+    const value=$('chatInput').value.trim().slice(0,3000); if(!value) return;
+    sendRoomPacket({t:'chat', text:value, from:me.id, senderName:me.name, at:Date.now()});
+    $('chatInput').value='';
+  }
+  $('chatSend').onclick=sendChatText;
+  $('chatInput').onkeydown=e=>{ if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();sendChatText();} };
+  $('chatAttach').onclick=()=>$('chatFile').click();
+  $('chatFile').onchange=async e=>{ const file=e.target.files?.[0]; e.target.value=''; if(file) await sendChatFile(file); };
+  async function sendChatFile(file) {
+    const MAX=20*1024*1024; if(file.size>MAX){toast('O limite por arquivo é 20 MB.',true);return;}
+    if(!inRoom){toast('Aguarde a conexão com a sala.',true);return;}
+    const fileId=(crypto.randomUUID ? crypto.randomUUID() : ('f'+Date.now()+Math.random().toString(16).slice(2))); const chunkSize=9000; const totalChunks=Math.max(1,Math.ceil(file.size/chunkSize));
+    $('chatStatus').textContent='Enviando '+file.name+'…'; $('chatProgress').classList.remove('hidden'); $('chatProgressBar').style.width='0%';
+    sendRoomPacket({t:'file-meta',fileId,fileName:file.name,fileType:file.type||'application/octet-stream',fileSize:file.size,totalChunks,from:me.id,senderName:me.name});
+    const bytes=new Uint8Array(await file.arrayBuffer());
+    for(let i=0;i<totalChunks;i++) {
+      let binary=''; const part=bytes.subarray(i*chunkSize,Math.min(bytes.length,(i+1)*chunkSize));
+      for(let j=0;j<part.length;j++) binary+=String.fromCharCode(part[j]);
+      sendRoomPacket({t:'file-chunk',fileId,index:i,data:btoa(binary)});
+      $('chatProgressBar').style.width=Math.round((i+1)/totalChunks*100)+'%';
+      if(i%8===0) await new Promise(r=>setTimeout(r,12));
+    }
+    $('chatStatus').textContent='Arquivo enviado'; setTimeout(()=>{$('chatProgress').classList.add('hidden');$('chatStatus').textContent='Até 20 MB por arquivo';},1800);
+  }
+  $('chatRecord').onclick=async()=>{
+    if(recorder?.state==='recording'){recorder.stop();$('chatRecord').textContent='🎙️';return;}
+    try {
+      const audio=await navigator.mediaDevices.getUserMedia({audio:true});
+      recorder=new MediaRecorder(audio); recordChunks=[];
+      recorder.ondataavailable=e=>{if(e.data.size)recordChunks.push(e.data);};
+      recorder.onstop=async()=>{audio.getTracks().forEach(t=>t.stop());const blob=new Blob(recordChunks,{type:recorder.mimeType||'audio/webm'});const ext=blob.type.includes('ogg')?'ogg':'webm';await sendChatFile(new File([blob],'Mensagem de voz.'+ext,{type:blob.type}));};
+      recorder.start(); $('chatRecord').textContent='⏹ Parar'; $('chatStatus').textContent='Gravando áudio…';
+    } catch { toast('Permita o acesso ao microfone para gravar áudio.',true); }
+  };
+
   /* ---------- Participantes ---------- */
   function addParticipant(id, name, avatar, announce) {
-    if (id === me.id) return;
+    if (!validPeerId(id) || id === me.id) return;
+    const safeName = cleanDisplayName(name);
+    const safeAvatar = safeAvatarDataUrl(avatar);
     const isNew = !participants.has(id);
     const old = participants.get(id);
-    participants.set(id, { name, avatar: avatar || (old && old.avatar) || null });
-    if (isNew && announce) toast(name + ' entrou na sala');
+    participants.set(id, { name:safeName, avatar:safeAvatar || (old && old.avatar) || null });
+    if (isNew && announce) toast(safeName + ' entrou na sala');
     renderPeople();
     if (stream) callPeer(id);
   }
@@ -1041,10 +1454,11 @@
 
   /* ---------- Receber Telas ---------- */
   function onIncomingCall(call) {
+    inCalls.set(call.peer, call);
     call.answer();
     call.on('stream', s => {
       const p = participants.get(call.peer);
-      const name = (call.metadata && call.metadata.name) || (p && p.name) || 'Amigo';
+      const name = cleanDisplayName((call.metadata && call.metadata.name) || (p && p.name) || 'Amigo');
       const avatar = (p && p.avatar) || null;
       addTile(call.peer, name, avatar, s, call);
       const vTrack = s.getVideoTracks()[0];
@@ -1057,11 +1471,13 @@
         };
       }
     });
-    call.on('close', () => removeTile(call.peer, call));
-    call.on('error', () => removeTile(call.peer, call));
+    call.on('close', () => { inCalls.delete(call.peer); removeTile(call.peer, call); });
+    call.on('error', () => { inCalls.delete(call.peer); removeTile(call.peer, call); });
   }
 
   function addTile(key, name, avatar, s, call, local = false) {
+    name = cleanDisplayName(name);
+    avatar = safeAvatarDataUrl(avatar);
     const old = tiles.get(key);
     if (old && old.stream === s) return;
     if (old) removeTile(key);
@@ -1072,17 +1488,42 @@
     el.querySelector('b').textContent = name;
     const v = el.querySelector('video');
     v.srcObject = s; v.muted = true; v.play().catch(() => {});
+    const info = el.querySelector('.info');
+    const updateVideoSize = () => {
+      if (v.videoWidth) info.textContent = v.videoWidth + '×' + v.videoHeight;
+    };
+    v.addEventListener('loadedmetadata', updateVideoSize);
+    v.addEventListener('resize', updateVideoSize);
+    updateVideoSize();
     v.ondblclick = () => (document.fullscreenElement ? document.exitFullscreen() : v.requestFullscreen && v.requestFullscreen());
     const ctl = el.querySelector('.ctl');
     const btn = (txt, title, fn) => { const b = document.createElement('button'); b.textContent = txt; b.title = title; b.onclick = fn; ctl.appendChild(b); return b; };
-    if (!local) btn('🔇', 'Som', e => { v.muted = !v.muted; e.target.textContent = v.muted ? '🔇' : '🔊'; });
+    if (!local) {
+      const soundBtn = btn('🔊', 'Ativar/desativar som desta transmissão', e => {
+        v.muted = !v.muted;
+        if (!v.muted && v.volume <= 0) v.volume = 0.5;
+        e.currentTarget.textContent = v.muted ? '🔇' : '🔊';
+        const slider = ctl.querySelector('.tile-volume');
+        if (slider) slider.value = String(v.volume);
+      });
+      v.muted = false;
+      v.volume = 0.5;
+      const volume = document.createElement('input');
+      volume.type = 'range'; volume.min = '0'; volume.max = '1'; volume.step = '0.01';
+      volume.value = '0.5'; volume.className = 'tile-volume';
+      volume.title = 'Volume desta transmissão';
+      volume.setAttribute('aria-label', 'Volume desta transmissão');
+      volume.addEventListener('input', () => {
+        v.volume = Number(volume.value);
+        if (v.volume > 0 && v.muted) { v.muted = false; soundBtn.textContent = '🔊'; }
+        if (v.volume === 0) { v.muted = true; soundBtn.textContent = '🔇'; }
+      });
+      ctl.appendChild(volume);
+    }
     btn('⤢', 'Ampliar', () => el.classList.toggle('big'));
     btn('⛶', 'Tela cheia', () => v.requestFullscreen && v.requestFullscreen());
     $('grid').appendChild(el);
-    const timer = setInterval(() => {
-      if (v.videoWidth) el.querySelector('.info').textContent = v.videoWidth + '×' + v.videoHeight;
-    }, 1500);
-    tiles.set(key, { el, call, timer, stream: s });
+    tiles.set(key, { el, call, video: v, updateVideoSize, stream: s });
     refreshEmpty(); renderPeople();
   }
 
@@ -1090,7 +1531,8 @@
     const t = tiles.get(key);
     if (!t) return;
     if (call && t.call !== call) return;
-    clearInterval(t.timer);
+    t.video.removeEventListener('loadedmetadata', t.updateVideoSize);
+    t.video.removeEventListener('resize', t.updateVideoSize);
     t.el.remove();
     tiles.delete(key);
     refreshEmpty(); renderPeople();
@@ -1108,16 +1550,34 @@
   }
 
   /* ---------- Compartilhar Tela ---------- */
-  function preferCodec(pc, mime) {
+  function preferVideoCodecInSdp(sdp, mime) {
     try {
-      const caps = RTCRtpSender.getCapabilities('video').codecs;
-      const pref = caps.filter(c => c.mimeType.toLowerCase() === mime);
-      if (!pref.length) return;
-      const rest = caps.filter(c => c.mimeType.toLowerCase() !== mime);
-      pc.getTransceivers().forEach(t => {
-        if (t.sender && t.sender.track && t.sender.track.kind === 'video') t.setCodecPreferences([...pref, ...rest]);
-      });
-    } catch {}
+      const wanted = String(mime || '').split('/')[1]?.toLowerCase();
+      if (!wanted) return sdp;
+      const lines = String(sdp).split('\r\n');
+      for (let start = 0; start < lines.length; start++) {
+        if (!lines[start].startsWith('m=video ')) continue;
+        const parts = lines[start].trim().split(/\s+/);
+        const payloads = parts.slice(3);
+        const codecs = new Map();
+        const rtxApt = new Map();
+        for (let i = start + 1; i < lines.length && !lines[i].startsWith('m='); i++) {
+          const mapping = lines[i].match(/^a=rtpmap:(\d+)\s+([^/]+)/i);
+          if (mapping) codecs.set(mapping[1], mapping[2].toLowerCase());
+          const fmtp = lines[i].match(/^a=fmtp:(\d+)\s+.*\bapt=(\d+)/i);
+          if (fmtp) rtxApt.set(fmtp[1], fmtp[2]);
+        }
+        const preferred = payloads.filter(payload => codecs.get(payload) === wanted);
+        if (!preferred.length) return sdp;
+        const repair = payloads.filter(payload => preferred.includes(rtxApt.get(payload)));
+        const moved = new Set([...preferred, ...repair]);
+        lines[start] = [...parts.slice(0, 3), ...preferred, ...repair, ...payloads.filter(payload => !moved.has(payload))].join(' ');
+        break;
+      }
+      return lines.join('\r\n');
+    } catch {
+      return sdp;
+    }
   }
 
   const LOCKED = ['quality', 'mode', 'audio', 'codec', 'audioSrc', 'audioDev', 'cursor', 'preview'];
@@ -1126,8 +1586,10 @@
     const [h, fps] = $('quality').value.split(',').map(Number);
     curH = h; curFps = fps;
     try {
+      // Não force 16:9: monitores ultrawide e janelas capturadas devem
+      // manter a proporção real da superfície escolhida.
       stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { width: { ideal: Math.round(h * 16 / 9) }, height: { ideal: h }, frameRate: { ideal: fps }, cursor: $('cursor').value },
+        video: { frameRate: { ideal: fps, max: fps }, cursor: $('cursor').value },
         audio: ($('audio').checked && $('audioSrc').value === 'display') ? {
           echoCancellation: false, noiseSuppression: false, autoGainControl: false,
           suppressLocalAudioPlayback: true
@@ -1139,6 +1601,26 @@
     const vt = stream.getVideoTracks()[0];
     try { vt.contentHint = $('mode').value; } catch {}
     vt.onended = stopShare;
+
+    // Usa a altura curta escolhida (720p/1080p), mas calcula a largura
+    // proporcional à captura real. Assim, 1600x720 permanece 1600x720
+    // e não é espremido/cortado para 1280x720.
+    try {
+      const source = vt.getSettings();
+      const sourceWidth = Math.max(2, source.width || window.screen.width || 1280);
+      const sourceHeight = Math.max(2, source.height || window.screen.height || 720);
+      const scale = Math.min(1, h / Math.min(sourceWidth, sourceHeight));
+      const targetWidth = Math.max(2, Math.round((sourceWidth * scale) / 2) * 2);
+      const targetHeight = Math.max(2, Math.round((sourceHeight * scale) / 2) * 2);
+      await vt.applyConstraints({
+        width: { ideal: targetWidth, max: targetWidth },
+        height: { ideal: targetHeight, max: targetHeight },
+        frameRate: { max: fps }
+      });
+    } catch (constraintError) {
+      // Se a fonte não aceitar algum limite, mantém as configurações disponíveis.
+      console.warn('Não foi possível aplicar todos os limites de captura.', constraintError);
+    }
 
     if ($('audio').checked && $('audioSrc').value === 'device') {
       try {
@@ -1164,10 +1646,10 @@
     const cap = MAX_BITRATE[curH];
     const call = peer.call(id, stream, {
       metadata: { name: me.name },
-      sdpTransform: sdp => sdp.replace(/(m=video[^\r\n]*\r\n)/, '$1b=AS:' + Math.round(cap / 1000) + '\r\n')
+      sdpTransform: sdp => preferVideoCodecInSdp(sdp, $('codec').value)
+        .replace(/(m=video[^\r\n]*\r\n)/, '$1b=AS:' + Math.round(cap / 1000) + '\r\n')
     });
     if (!call) return;
-    if (call.peerConnection) preferCodec(call.peerConnection, $('codec').value);
     outCalls.set(id, call);
     const gone = () => { if (outCalls.get(id) === call) { outCalls.delete(id); applyBitrates(); } };
     call.on('close', gone);
@@ -1184,24 +1666,37 @@
     applyBitrates();
   }
 
-  async function applyBitrates() {
-    if (!stream) return;
-    const n = Math.max(outCalls.size, 1);
-    const budget = (parseFloat($('upload').value) || 10) * 1e6;
-    const per = Math.max(2.5e6, Math.min(MAX_BITRATE[curH], budget / n));
-    for (const call of outCalls.values()) {
-      const pc = call.peerConnection;
-      if (!pc) continue;
-      for (const s of pc.getSenders()) {
-        if (!s.track || s.track.kind !== 'video') continue;
-        const p = s.getParameters();
-        if (!p.encodings || !p.encodings.length) p.encodings = [{}];
-        p.encodings[0].maxBitrate = per;
-        p.encodings[0].maxFramerate = curFps;
-        p.degradationPreference = $('mode').value === 'detail' ? 'maintain-resolution' : 'maintain-framerate';
-        try { await s.setParameters(p); } catch {}
-      }
-    }
+  let bitrateApplyQueue = Promise.resolve();
+  function applyBitrates() {
+    const update = async () => {
+      if (!stream) return;
+      const calls = [...outCalls.values()];
+      const n = Math.max(calls.length, 1);
+      // Reserva margem para overhead de transporte e mudanças momentâneas da conexão.
+      const uploadMbps = Math.min(1000, Math.max(2, parseFloat($('upload').value) || 10));
+      const budget = uploadMbps * 1e6 * 0.8;
+      const per = Math.max(100_000, Math.min(MAX_BITRATE[curH], Math.floor(budget / n)));
+      await Promise.all(calls.map(async call => {
+        const pc = call.peerConnection;
+        if (!pc) return;
+        try {
+          for (const sender of pc.getSenders()) {
+            if (!sender.track || sender.track.kind !== 'video') continue;
+            try {
+              const params = sender.getParameters();
+              if (!params.encodings || !params.encodings.length) params.encodings = [{}];
+              params.encodings[0].maxBitrate = per;
+              params.encodings[0].maxFramerate = curFps;
+              params.degradationPreference = $('mode').value === 'detail' ? 'maintain-resolution' : 'maintain-framerate';
+              await sender.setParameters(params);
+            } catch {}
+          }
+        } catch {}
+      }));
+    };
+    // Serializa setParameters para que entradas/saídas simultâneas não compitam pela mesma conexão.
+    bitrateApplyQueue = bitrateApplyQueue.then(update, update).catch(() => {});
+    return bitrateApplyQueue;
   }
   $('upload').onchange = applyBitrates;
 
@@ -1250,6 +1745,18 @@
   };
   window.addEventListener('pagehide', leave);
   window.addEventListener('beforeunload', leave);
+  // Link/código válido: se já existe um perfil salvo, entrar sem uma segunda confirmação.
+  if (roomId.length === 10) {
+    let storedName = '';
+    try { storedName = (localStorage.getItem('nome') || '').trim(); } catch {}
+    if (storedName) {
+      $('lobby').classList.add('hidden');
+      $('profileStep').classList.add('hidden');
+      $('roomStep').classList.add('hidden');
+      enter(storedName);
+    }
+  }
+
 })();
 </script>
 </body>
