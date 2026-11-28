@@ -1457,6 +1457,10 @@
     inCalls.set(call.peer, call);
     call.answer();
     call.on('stream', s => {
+      const known = participants.get(call.peer);
+      const incomingName = cleanDisplayName((call.metadata && call.metadata.name) || (known && known.name) || 'Amigo');
+      // Mantém a lista sincronizada caso a mídia chegue antes da mensagem de presença.
+      if (!known) addParticipant(call.peer, incomingName, null, true);
       const p = participants.get(call.peer);
       const name = cleanDisplayName((call.metadata && call.metadata.name) || (p && p.name) || 'Amigo');
       const avatar = (p && p.avatar) || null;
