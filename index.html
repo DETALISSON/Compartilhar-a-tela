@@ -1047,6 +1047,15 @@
 
   /* ---------- Host & Migração Automática ---------- */
   let hostTimer = null;
+  function hostPeerList() {
+    const list = [{ id: me.id, name: me.name, avatar: me.avatar }];
+    hubConns.forEach((conn, id) => {
+      const p = participants.get(id);
+      list.push({ id, name: p ? p.name : 'Amigo', avatar: p ? p.avatar : null });
+    });
+    return list;
+  }
+
   function startHostLoop() {
     banner('');
     if (hostTimer) clearInterval(hostTimer);
@@ -1057,10 +1066,10 @@
         if (now - (c.lastSeen || now) > 25000) {
           try { c.close(); } catch {}
           hubDrop(id);
-        } else {
-          try { c.send({ t: 'hb' }); } catch {}
         }
       });
+      const list = hostPeerList();
+      hubConns.forEach(c => { try { if (c.open) c.send({ t: 'peers', list }); } catch {} });
     }, 4000);
   }
 
@@ -1070,12 +1079,7 @@
       const name = cleanDisplayName(conn.metadata && conn.metadata.name);
       const avatar = safeAvatarDataUrl(conn.metadata && conn.metadata.avatar);
       conn.lastSeen = Date.now();
-      const list = [{ id: me.id, name: me.name, avatar: me.avatar }];
-      hubConns.forEach((c, id) => {
-        const p = participants.get(id);
-        list.push({ id, name: p ? p.name : 'Amigo', avatar: p ? p.avatar : null });
-      });
-      conn.send({ t: 'peers', list });
+      conn.send({ t: 'peers', list: hostPeerList() });
       hubConns.forEach(c => { try { c.send({ t: 'joined', id: conn.peer, name, avatar }); } catch {} });
       hubConns.set(conn.peer, conn);
       addParticipant(conn.peer, name, avatar, true);
@@ -1139,10 +1143,11 @@
       lastHub = Date.now();
       if (!m) return;
       if (m.t === 'peers') {
-        if (!Array.isArray(m.list) || m.list.length > 16) return;
-        const validIds = new Set(m.list.map(p => p && p.id).filter(validPeerId));
+        if (!Array.isArray(m.list) || m.list.length > 17) return;
+        const list = m.list.filter(p => p && validPeerId(p.id) && p.id !== me.id);
+        const validIds = new Set(list.map(p => p.id));
         [...participants.keys()].forEach(id => { if (!validIds.has(id)) removeParticipant(id, false); });
-        m.list.forEach(p => addParticipant(p.id, p.name, p.avatar || null, false));
+        list.forEach(p => addParticipant(p.id, p.name, p.avatar || null, false));
       } else if (m.t === 'joined') {
         addParticipant(m.id, m.name, m.avatar || null, true);
       } else if (m.t === 'profile') {
