@@ -1031,7 +1031,28 @@
 
       const inviteUrl = 'https://detalisson.github.io/Compartilhar-a-tela/#' + roomId;
       $('codeText').textContent = roomId;
-      const copy = (txt, msg) => { try { navigator.clipboard.writeText(txt); } catch {} toast(msg); };
+      const copy = async (txt, msg) => {
+        let copied = false;
+        try {
+          if (window.desktopClipboard && await window.desktopClipboard.writeText(txt)) copied = true;
+          else if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(txt);
+            copied = true;
+          }
+        } catch {}
+        if (!copied) {
+          const field = document.createElement('textarea');
+          field.value = txt;
+          field.setAttribute('readonly', '');
+          field.style.position = 'fixed';
+          field.style.opacity = '0';
+          document.body.appendChild(field);
+          field.select();
+          try { copied = document.execCommand('copy'); } catch {}
+          field.remove();
+        }
+        toast(copied ? msg : 'Não foi possível copiar. Selecione e copie manualmente.', !copied);
+      };
       $('copyLink').onclick = () => copy(inviteUrl, 'Link da sala copiado!');
       $('copyCode').onclick = () => copy(roomId, 'Código da sala copiado!');
 
@@ -1040,7 +1061,11 @@
         $('startShare').disabled = true;
       }
       if (isHost) { inRoom = true; startHostLoop(); }
-      else joinHub();
+      else {
+        banner('Conectando ao anfitrião…');
+        $('startShare').disabled = true;
+        joinHub();
+      }
       renderPeople();
     });
   }
@@ -1135,6 +1160,7 @@
       inRoom = true;
       lastHub = Date.now();
       banner('');
+      if (navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) $('startShare').disabled = false;
       // Envia também via mensagem caso metadata seja truncado
       try { hubConn.send({ t: 'profile', name: me.name, avatar: me.avatar }); } catch {}
     });
@@ -1592,6 +1618,7 @@
   const LOCKED = ['quality', 'mode', 'audio', 'codec', 'audioSrc', 'audioDev', 'cursor', 'preview'];
 
   $('startShare').onclick = async () => {
+    if (!inRoom) { toast('Aguarde a conexão com o anfitrião antes de compartilhar.', true); return; }
     const [h, fps] = $('quality').value.split(',').map(Number);
     curH = h; curFps = fps;
     try {
