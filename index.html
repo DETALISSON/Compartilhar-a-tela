@@ -1298,12 +1298,16 @@
     doc.open();
     doc.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TelaNexo · Controle remoto</title><style>
       *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080b12;color:#eef2ff;font:14px Segoe UI,Arial,sans-serif}body{display:flex;flex-direction:column;padding:12px;gap:10px}.head{display:flex;align-items:center;gap:12px;min-height:38px}.head strong{font-size:15px}.status{color:#aab4c8;font-size:12px;flex:1}.stop{background:#a83243;color:white;border:0;border-radius:8px;padding:9px 13px;font-weight:600;cursor:pointer}.screen{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#020308;border:1px solid #293247;border-radius:12px;overflow:hidden}video{display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;outline:0;cursor:crosshair}.foot{text-align:center;color:#9ba8bf;font-size:12px}
-      </style></head><body><header class="head"><strong>🖱️ TelaNexo · Controle remoto</strong><span class="status" id="status">Aguardando autorização…</span><button class="stop" id="stop">Encerrar controle</button></header><main class="screen"><video id="video" autoplay playsinline tabindex="0"></video></main><footer class="foot">Clique na tela para controlar. O dono do computador pode retomar o controle a qualquer momento.</footer></body></html>`);
+      </style></head><body><header class="head"><strong>🖱️ TelaNexo · Controle remoto</strong><span class="status" id="status">Aguardando autorização…</span><button class="stop" id="stop">Encerrar controle</button></header><main class="screen"><video id="video" autoplay muted playsinline tabindex="0"></video></main><footer class="foot">Clique na tela para controlar. O dono do computador pode retomar o controle a qualquer momento.</footer></body></html>`);
     doc.close();
     const status = doc.getElementById('status');
     const video = doc.getElementById('video');
     privateControl.popupStatus = value => { if (status && !popup.closed) status.textContent = value; };
     privateControl.popupVideo = video;
+    video.muted = true;
+    video.addEventListener('error', () => {
+      privateControlStatus('Falha ao reproduzir o vídeo privado. Feche a aba e tente novamente.');
+    });
     const requestStop = () => {
       if (privateControl.conn?.open) { try { privateControl.conn.send({t:'control-stop'}); } catch {} }
       stopPrivateControl('');
@@ -1436,8 +1440,31 @@
       if (!openPrivateControlTab()) { try { call.close(); } catch {} return; }
     }
     const video = privateControl.popupVideo || privateControl.popup.document.getElementById('video');
+    video.muted = true;
+    video.autoplay = true;
+    video.playsInline = true;
     video.srcObject = mediaStream;
-    privateControlStatus('Vídeo privado conectado. Clique na tela para controlar.');
+    const describePrivateStream = () => {
+      const tracks = mediaStream.getVideoTracks();
+      const track = tracks[0];
+      if (!track) {
+        privateControlStatus('Conexão aberta, mas o computador não enviou uma faixa de vídeo.');
+        return;
+      }
+      privateControlStatus(`Vídeo recebido (${track.readyState}${track.muted ? ', aguardando imagem' : ''}).`);
+      video.play().then(() => {
+        privateControlStatus('Vídeo privado conectado. Clique na tela para controlar.');
+      }).catch(error => {
+        privateControlStatus('O navegador bloqueou a reprodução do vídeo: ' + (error?.message || error));
+      });
+    };
+    video.onloadedmetadata = describePrivateStream;
+    mediaStream.getVideoTracks().forEach(track => {
+      track.onunmute = () => { video.play().catch(() => {}); };
+      track.onended = () => privateControlStatus('A captura de vídeo do computador foi encerrada.');
+    });
+    if (video.readyState >= 1) describePrivateStream();
+    privateControlStatus('Recebendo vídeo privado…');
     video.focus();
     const mapPoint = event => {
       const rect = video.getBoundingClientRect();
