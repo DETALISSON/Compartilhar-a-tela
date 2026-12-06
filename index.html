@@ -1683,7 +1683,7 @@
   /* ---------- Passar o controle: permissões, fila e aprovação ---------- */
   function sendControlPacket(packet) {
     const payload = { ...packet, from:me.id, at:Date.now() };
-    const permissionFlow = ['control-permission-request','control-permission-approve','control-permission-deny'].includes(packet.t);
+    const permissionFlow = ['control-permission-request','control-permission-approve','control-permission-deny','control-permission-received'].includes(packet.t);
     if (isHost) {
       if (permissionFlow) {
         if (payload.target === me.id) { handleControlPacket(payload); return; }
@@ -1802,6 +1802,10 @@
       if (!requestId) return;
       if (!ownControl.permissionRequests.some(q=>q.from===m.from && q.requestId===requestId)) ownControl.permissionRequests.push({from:m.from,requestId});
       renderControlPanel();
+      // Abre automaticamente a aba Controle para que o dono veja os botões Autorizar/Recusar.
+      // Antes, o pedido entrava na fila local, mas a aba podia continuar fechada e parecer que nada chegou.
+      showSideTab('control');
+      $('side').classList.add('open');
       // Confirma ao solicitante somente depois de validar e inserir o pedido na fila local.
       sendControlPacket({t:'control-permission-received',target:m.from,requestId});
       toast(`${controlName(m.from)} pediu autorização para acessar este PC.`);
