@@ -740,6 +740,7 @@
     if (!packet || typeof packet !== 'object' || typeof packet.t !== 'string') return false;
     if (packet.t === 'chat') return typeof packet.text === 'string' && packet.text.length <= 3000 && (!packet.messageId || (typeof packet.messageId === 'string' && packet.messageId.length <= 80));
     if (packet.t === 'control-enable' || packet.t === 'control-disable' || packet.t === 'control-revoke' || packet.t === 'control-release') return true;
+    if (packet.t === 'control-permission-error') return typeof packet.requestId === 'string' && packet.requestId.length <= 80 && typeof packet.reason === 'string' && packet.reason.length <= 160;
     if (packet.t === 'control-state') return typeof packet.ownerId === 'string' && validPeerId(packet.ownerId) && Array.isArray(packet.allowedIds) && packet.allowedIds.length <= 16 && packet.allowedIds.every(validPeerId) && typeof packet.enabled === 'boolean' && (packet.active == null || validPeerId(packet.active));
     if (packet.t === 'control-allow') return Array.isArray(packet.allowedIds) && packet.allowedIds.length <= 16 && packet.allowedIds.every(validPeerId);
     if (packet.t === 'control-request' || packet.t === 'control-approve' || packet.t === 'control-deny' || packet.t === 'control-cancel' || packet.t === 'control-permission-request' || packet.t === 'control-permission-approve' || packet.t === 'control-permission-deny') return typeof packet.target === 'string' && validPeerId(packet.target) && (!packet.requestId || (typeof packet.requestId === 'string' && packet.requestId.length <= 80));
@@ -1168,8 +1169,23 @@
       } else if (m.t.startsWith('control-')) {
         if (!validRoomPacket(m)) return;
         const packet = { ...m, from: conn.peer };
-        handleRoomPacket(packet);
-        hubConns.forEach(c => { if (c.open) try { c.send(packet); } catch {} });
+        // Roteia pedidos de autorização somente entre solicitante e dono.
+        // O broadcast geral podia perder a solicitação no estado de outro PC.
+        if (['control-permission-request','control-permission-approve','control-permission-deny'].includes(m.t)) {
+          if (m.target === me.id) handleRoomPacket(packet);
+          else {
+            const targetConn = hubConns.get(m.target);
+            if (targetConn?.open) {
+              try { targetConn.send(packet); }
+              catch { try { conn.send({t:'control-permission-error',from:me.id,requestId:String(m.requestId||''),reason:'Não foi possível entregar o pedido ao computador selecionado.'}); } catch {} }
+            } else {
+              try { conn.send({t:'control-permission-error',from:me.id,requestId:String(m.requestId||''),reason:'O participante selecionado não está conectado à sala.'}); } catch {}
+            }
+          }
+        } else {
+          handleRoomPacket(packet);
+          hubConns.forEach(c => { if (c.open) try { c.send(packet); } catch {} });
+        }
       } else if (m.t === 'chat' || m.t === 'file-meta' || m.t === 'file-chunk' || m.t === 'file-end') {
         if (!validRoomPacket(m)) return;
         const packet = { ...m, from: conn.peer, senderName: (participants.get(conn.peer) || {}).name || 'Participante' };
@@ -1666,7 +1682,15 @@
   /* ---------- Passar o controle: permissões, fila e aprovação ---------- */
   function sendControlPacket(packet) {
     const payload = { ...packet, from:me.id, at:Date.now() };
+    const permissionFlow = ['control-permission-request','control-permission-approve','control-permission-deny'].includes(packet.t);
     if (isHost) {
+      if (permissionFlow) {
+        if (payload.target === me.id) { handleControlPacket(payload); return; }
+        const targetConn = hubConns.get(payload.target);
+        if (targetConn?.open) { try { targetConn.send(payload); } catch { toast('Não foi possível enviar ao computador selecionado.', true); } }
+        else toast('O participante selecionado não está conectado à sala.', true);
+        return;
+      }
       handleControlPacket(payload);
       hubConns.forEach(c => { if (c.open) try { c.send(payload); } catch {} });
     } else if (hubConn?.open) hubConn.send(payload);
@@ -1698,7 +1722,9 @@
     const previousTarget=targetSelect.value; targetSelect.replaceChildren();
     participants.forEach((p,id)=>{ const opt=document.createElement('option'); opt.value=id; opt.textContent=p.name; targetSelect.append(opt); });
     if ([...participants.keys()].includes(previousTarget)) targetSelect.value=previousTarget;
-    $('requestPermission').disabled=!targetSelect.value || targetSelect.value===me.id;
+    const permissionPending=!!control.permissionRequestId && control.permissionTarget===targetSelect.value;
+    $('requestPermission').disabled=!targetSelect.value || targetSelect.value===me.id || permissionPending;
+    $('requestPermission').textContent=permissionPending ? 'Pedido enviado' : 'Solicitar autorização';
     // Pedidos destinados a este computador, independentemente de qual PC estou tentando acessar.
     if (isDesktop) {
       if (!ownControl.permissionRequests.length) { const empty=document.createElement('p'); empty.className='mut'; empty.textContent='Nenhum pedido de autorização para este PC.'; $('controlPermissionQueue').append(empty); }
@@ -1717,6 +1743,7 @@
   }
   function handleControlPacket(m) {
     if (!m || typeof m.from !== 'string') return;
+    if (m.t === 'control-permission-error') { toast(m.reason || 'Não foi possível entregar a solicitação.', true); return; }
     // O anfitrião da sala envia um retrato do estado atual para quem acabou
     // de entrar ou recarregou a página. Sem isso, o participante novo perde
     // as permissões que foram configuradas antes da conexão dele.
@@ -1734,15 +1761,20 @@
       return;
     }
     if (m.t === 'control-permission-request') {
-      if (m.target !== me.id || !window.desktopControl?.isDesktopApp || m.from === me.id) return;
-      if (!ownControl.permissionRequests.some(q=>q.from===m.from)) ownControl.permissionRequests.push({from:m.from,requestId:String(m.requestId||'').slice(0,80)});
+      if (m.target !== me.id || !window.desktopControl?.isDesktopApp || m.from === me.id || !validPeerId(m.from)) return;
+      const requestId=String(m.requestId||'').slice(0,80);
+      if (!requestId) return;
+      if (!ownControl.permissionRequests.some(q=>q.from===m.from && q.requestId===requestId)) ownControl.permissionRequests.push({from:m.from,requestId});
       renderControlPanel();
+      toast(`${controlName(m.from)} pediu autorização para acessar este PC.`);
     } else if (m.t === 'control-permission-approve') {
       if (m.target !== me.id || (m.ownerId && m.from !== m.ownerId)) return;
       control.ownerId=m.from; control.allowedIds.add(me.id); control.enabled=true;
+      control.permissionRequestId=null; control.permissionTarget=null;
       privateControlStatus('Autorização concedida. Agora você pode solicitar o controle.');
     } else if (m.t === 'control-permission-deny') {
       if (m.target !== me.id || (m.ownerId && m.from !== m.ownerId)) return;
+      control.permissionRequestId=null; control.permissionTarget=null;
       privateControlStatus('O participante recusou sua solicitação de autorização.');
     } else     if (m.t === 'control-allow') {
       if (m.ownerId === me.id) { ownControl.allowedIds = new Set(m.allowedIds.filter(validPeerId).slice(0,16)); ownControl.enabled=ownControl.allowedIds.size>0; renderControlPanel(); return; }
@@ -1807,10 +1839,12 @@
     const target=$('controlTargetSelect').value;
     if (!validPeerId(target) || target===me.id) return;
     const requestId=crypto.randomUUID ? crypto.randomUUID() : `perm-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    control.permissionRequestId=requestId; control.permissionTarget=target;
     sendControlPacket({t:'control-permission-request',target,requestId});
     privateControlStatus('Pedido de autorização enviado. Aguarde a aprovação do dono do computador.');
     $('requestPermission').disabled=true;
-    $('myControlStatus').textContent='Pedido de autorização enviado.';
+    $('requestPermission').textContent='Pedido enviado';
+    $('myControlStatus').textContent='Pedido de autorização enviado. Aguardando o outro computador.';
   };
   $('requestControl').onclick=()=>{
     if (!control.enabled || !control.ownerId || !control.allowedIds.has(me.id) || control.active || control.requestId) return;
