@@ -1483,7 +1483,9 @@
     if (m.t === 'control-state') {
       if (isHost || m.from !== peerIdOf(roomId) || m.ownerId === me.id) return;
       control.ownerId = m.ownerId;
-      control.allowedIds = new Set(m.allowedIds.filter(id => validPeerId(id) && participants.has(id)).slice(0,16));
+      // A lista de participantes pode chegar depois do estado de controle.
+      // Não descarte autorizações válidas por causa dessa condição de corrida.
+      control.allowedIds = new Set(m.allowedIds.filter(validPeerId).slice(0,16));
       control.enabled = !!m.enabled && control.allowedIds.size > 0;
       control.active = m.active && control.allowedIds.has(m.active) ? m.active : null;
       control.queue = Array.isArray(m.queue) ? m.queue.filter(q => q && control.allowedIds.has(q.from) && typeof q.requestId === 'string').slice(0,16) : [];
@@ -1492,7 +1494,8 @@
     }
     if (m.t === 'control-allow') {
       if (m.from !== control.ownerId || !Array.isArray(m.allowedIds)) return;
-      control.allowedIds = new Set(m.allowedIds.filter(id=>validPeerId(id) && participants.has(id)).slice(0,16));
+      // A autorização vem do dono; a lista visual de participantes pode estar atrasada.
+      control.allowedIds = new Set(m.allowedIds.filter(validPeerId).slice(0,16));
       control.enabled = control.allowedIds.size > 0;
       control.queue = control.queue.filter(q=>control.allowedIds.has(q.from));
       if (control.active && !control.allowedIds.has(control.active)) control.active=null;
