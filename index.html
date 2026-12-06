@@ -519,15 +519,20 @@
     #privateControlStatus{font-size:12px;color:#aab4c8;flex:1}
     #privateControlViewport{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#020308;border:1px solid rgba(255,255,255,.12);border-radius:12px;overflow:hidden}
     #privateControlVideo{display:block;max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;outline:none;cursor:crosshair;touch-action:none;-webkit-user-select:none;user-select:none}
+    #privateControlFullscreen{white-space:nowrap;padding:9px 12px}
+    #privateControlView:fullscreen{padding:10px;background:#05070d}
+    #privateControlView:fullscreen #privateControlViewport{border-radius:8px}
+    #privateControlView:fullscreen .private-control-head{min-height:38px}
+    @media(max-width:600px){#privateControlView{padding:8px;gap:8px}#privateControlFullscreen{padding:8px 10px}.private-control-head{gap:7px}.private-control-head strong{font-size:13px}#privateControlStatus{font-size:11px}}
     .private-control-foot{font-size:12px;color:#9ba8bf;text-align:center}
-    #gamepadCapturePanel{position:fixed;right:16px;bottom:86px;z-index:1300;width:min(360px,calc(100vw - 24px));padding:13px;border:1px solid rgba(129,120,255,.42);border-radius:14px;background:rgba(12,16,29,.97);color:#eef2ff;box-shadow:0 16px 48px rgba(0,0,0,.48);display:grid;gap:8px}
+    #gamepadCapturePanel{position:relative;align-self:flex-end;width:min(420px,100%);max-height:24vh;overflow:auto;padding:13px;border:1px solid rgba(129,120,255,.42);border-radius:14px;background:rgba(12,16,29,.97);color:#eef2ff;box-shadow:0 16px 48px rgba(0,0,0,.48);display:grid;gap:8px}
     #gamepadCapturePanel.hidden{display:none}
     #gamepadCapturePanel strong{font-size:13px}
     #gamepadCaptureStatus{font-size:12px;color:#c4cbe0;line-height:1.45;overflow-wrap:anywhere}
     #gamepadCaptureDetails{font:11px ui-monospace,Consolas,monospace;color:#9da9c5;max-height:68px;overflow:auto;white-space:pre-wrap}
     #gamepadConnect{width:100%;padding:10px;border:0;border-radius:9px;background:linear-gradient(135deg,#7667ff,#5143d8);color:white;font-weight:700;cursor:pointer}
     #gamepadConnect:disabled{opacity:.65;cursor:default}#privateControlView,#gamepadCapturePanel{overscroll-behavior:contain}
-    @media(max-width:600px){#gamepadCapturePanel{right:8px;bottom:76px}}
+    @media(max-width:600px){#gamepadCapturePanel{align-self:stretch;width:100%;max-height:26vh}}
 </style>
 </head>
 <body>
@@ -663,17 +668,16 @@
 </div>
 
 <section id="privateControlView" class="hidden" aria-label="Controle remoto privado">
-  <div class="private-control-head"><strong>🖱️ Controle remoto privado</strong><span id="privateControlStatus">Conectando ao computador…</span><button id="privateControlExit" class="danger">Encerrar controle</button></div>
+  <div class="private-control-head"><strong>🖱️ Controle remoto privado</strong><span id="privateControlStatus">Conectando ao computador…</span><button type="button" id="privateControlFullscreen" class="sec">⛶ Tela cheia</button><button id="privateControlExit" class="danger">Encerrar controle</button></div>
   <div id="privateControlViewport"><video id="privateControlVideo" autoplay playsinline tabindex="0"></video></div>
-  <div class="private-control-foot">Clique na tela para enviar comandos. Use o teclado enquanto a visualização estiver selecionada. A atividade local do dono tem prioridade.</div>
-</section>
-
-<div id="gamepadCapturePanel" class="hidden" role="status" aria-live="polite">
+  <div class="private-control-foot">Clique na tela para enviar comandos. Teclas recebidas durante a sessão são encaminhadas ao computador. A atividade local do dono tem prioridade.</div>
+  <div id="gamepadCapturePanel" class="hidden" role="status" aria-live="polite">
   <strong>🎮 Controle remoto · Captura do gamepad</strong>
   <div id="gamepadCaptureStatus">Sessão privada conectada. Toque no botão para ativar a leitura do controle neste navegador.</div>
   <div id="gamepadCaptureDetails">Aguardando ativação…</div>
   <button id="gamepadConnect" type="button" >Ativar leitura do controle</button>
-</div>
+  </div>
+</section>
 
 <!-- Ajustes -->
 <div id="settings" class="modal hidden">
@@ -1506,19 +1510,25 @@
       return;
     }
     let raf = 0, lastSent = '', lastSentAt = 0, stopped = false, lastPadIndex = -1, lastOwnerStatus = '';
-    const suppressGamepadKeys = event => {
-      if (stopped || privateControl.role !== 'controller') return;
+    // Alguns controles Bluetooth também emitem teclas (A=Enter, B=Escape,
+    // direcional=Arrow keys). Não basta bloquear essas teclas: isso impedia
+    // que chegassem ao PC. Durante a sessão, encaminhamos keydown/keyup ao
+    // computador remoto e cancelamos a ação local do navegador quando possível.
+    const routeControllerKey = event => {
+      if (stopped || privateControl.role !== 'controller' || control.active !== me.id) return;
       const target = event.target;
       if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName || ''))) return;
-      const key = String(event.key || '');
-      const code = Number(event.keyCode || event.which || 0);
-      if (['Enter',' ','Spacebar','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Backspace','BrowserBack','Escape'].includes(key) || [13,32,37,38,39,40,8,27].includes(code)) {
-        event.preventDefault();
-        event.stopPropagation();
-        if (event.stopImmediatePropagation) event.stopImmediatePropagation();
-      }
+      const vk = Number(event.keyCode || event.which || 0);
+      if (!vk) return;
+      sendPrivateInput({kind:'key', vk, up:event.type === 'keyup'});
+      if (event.cancelable) event.preventDefault();
+      event.stopPropagation();
+      if (event.stopImmediatePropagation) event.stopImmediatePropagation();
     };
-    window.addEventListener('keydown', suppressGamepadKeys, true);
+    const onControllerKeyDown = event => routeControllerKey(event);
+    const onControllerKeyUp = event => routeControllerKey(event);
+    window.addEventListener('keydown', onControllerKeyDown, true);
+    window.addEventListener('keyup', onControllerKeyUp, true);
     const sendState = state => {
       if (!privateControl.conn?.open || privateControl.role !== 'controller' || control.active !== me.id) return;
       try { privateControl.conn.send({t:'control-gamepad-state', state}); } catch {}
@@ -1571,7 +1581,8 @@
     privateControl.gamepadStop = () => {
       if (stopped) return; stopped = true;
       try { if (raf) window.cancelAnimationFrame(raf); } catch {}
-      window.removeEventListener('keydown', suppressGamepadKeys, true);
+      window.removeEventListener('keydown', onControllerKeyDown, true);
+      window.removeEventListener('keyup', onControllerKeyUp, true);
       window.removeEventListener('gamepadconnected', onConnected);
       window.removeEventListener('gamepaddisconnected', wake);
       window.removeEventListener('focus', wake);
@@ -1651,10 +1662,26 @@
     video.onpointerup = event => { const button = event.button===2?'right':event.button===1?'middle':'left'; sendPrivateInput({kind:'up',button}); event.preventDefault(); };
     video.oncontextmenu = event => event.preventDefault();
     video.onwheel = event => { sendPrivateInput({kind:'wheel',delta:Math.max(-1200,Math.min(1200,Math.round(-event.deltaY)))}); event.preventDefault(); };
-    video.onkeydown = event => { const vk = event.keyCode || event.which; if (vk && ![91,92,46].includes(vk)) { sendPrivateInput({kind:'key',vk,up:false}); event.preventDefault(); } };
-    video.onkeyup = event => { const vk = event.keyCode || event.which; if (vk && ![91,92,46].includes(vk)) { sendPrivateInput({kind:'key',vk,up:true}); event.preventDefault(); } };
+    video.onkeydown = null;
+    video.onkeyup = null;
     call.on('close', () => { if (privateControl.call === call) stopPrivateControl('Vídeo privado encerrado.'); });
   }
+
+  const fullscreenButton = $('privateControlFullscreen');
+  if (fullscreenButton) fullscreenButton.addEventListener('click', async () => {
+    const target = $('privateControlView');
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen();
+      else if (target?.requestFullscreen) await target.requestFullscreen({ navigationUI:'hide' });
+      else if (target?.webkitRequestFullscreen) target.webkitRequestFullscreen();
+      else { privateControlStatus('Este navegador não oferece tela cheia para páginas. O controle continua funcionando normalmente.'); return; }
+    } catch (error) {
+      privateControlStatus('Não foi possível ativar a tela cheia. Use o menu do navegador; a captura do controle continua ativa.');
+    }
+  });
+  document.addEventListener('fullscreenchange', () => {
+    if (fullscreenButton) fullscreenButton.textContent = document.fullscreenElement ? '⤢ Sair da tela cheia' : '⛶ Tela cheia';
+  });
 
   $('privateControlExit').onclick = () => {
     if (privateControl.role === 'controller' && privateControl.conn?.open) { try { privateControl.conn.send({t:'control-stop'}); } catch {} }
