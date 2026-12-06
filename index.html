@@ -1170,19 +1170,14 @@
       } else if (m.t.startsWith('control-')) {
         if (!validRoomPacket(m)) return;
         const packet = { ...m, from: conn.peer };
-        // Roteia pedidos de autorização somente entre solicitante e dono.
-        // O broadcast geral podia perder a solicitação no estado de outro PC.
+        // Pedidos e respostas de autorização são retransmitidos pelo host
+        // para todos os participantes, como no fluxo de mensagens que já
+        // funcionava nas versões anteriores. Cada cliente valida `target`
+        // antes de processar; isso evita depender de um único hubConns.get()
+        // que pode estar desatualizado durante reconexões do PeerJS.
         if (['control-permission-request','control-permission-approve','control-permission-deny','control-permission-received'].includes(m.t)) {
-          if (m.target === me.id) handleRoomPacket(packet);
-          else {
-            const targetConn = hubConns.get(m.target);
-            if (targetConn?.open) {
-              try { targetConn.send(packet); }
-              catch { try { conn.send({t:'control-permission-error',from:me.id,requestId:String(m.requestId||''),reason:'Não foi possível entregar o pedido ao computador selecionado.'}); } catch {} }
-            } else {
-              try { conn.send({t:'control-permission-error',from:me.id,requestId:String(m.requestId||''),reason:'O participante selecionado não está conectado à sala.'}); } catch {}
-            }
-          }
+          handleRoomPacket(packet);
+          hubConns.forEach(c => { if (c.open) try { c.send(packet); } catch {} });
         } else {
           handleRoomPacket(packet);
           hubConns.forEach(c => { if (c.open) try { c.send(packet); } catch {} });
@@ -1686,24 +1681,10 @@
     const permissionFlow = ['control-permission-request','control-permission-approve','control-permission-deny','control-permission-received'].includes(packet.t);
     if (isHost) {
       if (permissionFlow) {
-        if (payload.target === me.id) { handleControlPacket(payload); return; }
-        const targetConn = hubConns.get(payload.target);
-        if (targetConn?.open) {
-          try { targetConn.send(payload); }
-          catch {
-            if (packet.t === 'control-permission-request') {
-              control.permissionRequestId = null; control.permissionTarget = null;
-              renderControlPanel();
-            }
-            toast('Não foi possível enviar ao computador selecionado.', true);
-          }
-        } else {
-          if (packet.t === 'control-permission-request') {
-            control.permissionRequestId = null; control.permissionTarget = null;
-            renderControlPanel();
-          }
-          toast('O participante selecionado não está conectado à sala.', true);
-        }
+        // Mesmo quando o solicitante é o host, usa o mesmo relay coletivo.
+        // O destinatário e o solicitante filtram a mensagem pelo target/ID.
+        handleControlPacket(payload);
+        hubConns.forEach(c => { if (c.open) try { c.send(payload); } catch {} });
         return;
       }
       handleControlPacket(payload);
