@@ -520,6 +520,14 @@
     #privateControlViewport{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#020308;border:1px solid rgba(255,255,255,.12);border-radius:12px;overflow:hidden}
     #privateControlVideo{display:block;max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;outline:none;cursor:crosshair}
     .private-control-foot{font-size:12px;color:#9ba8bf;text-align:center}
+    #gamepadCapturePanel{position:fixed;right:16px;bottom:86px;z-index:1300;width:min(360px,calc(100vw - 24px));padding:13px;border:1px solid rgba(129,120,255,.42);border-radius:14px;background:rgba(12,16,29,.97);color:#eef2ff;box-shadow:0 16px 48px rgba(0,0,0,.48);display:grid;gap:8px}
+    #gamepadCapturePanel.hidden{display:none}
+    #gamepadCapturePanel strong{font-size:13px}
+    #gamepadCaptureStatus{font-size:12px;color:#c4cbe0;line-height:1.45;overflow-wrap:anywhere}
+    #gamepadCaptureDetails{font:11px ui-monospace,Consolas,monospace;color:#9da9c5;max-height:68px;overflow:auto;white-space:pre-wrap}
+    #gamepadConnect{width:100%;padding:10px;border:0;border-radius:9px;background:linear-gradient(135deg,#7667ff,#5143d8);color:white;font-weight:700;cursor:pointer}
+    #gamepadConnect:disabled{opacity:.65;cursor:default}
+    @media(max-width:600px){#gamepadCapturePanel{right:8px;bottom:76px}}
 </style>
 </head>
 <body>
@@ -659,6 +667,13 @@
   <div id="privateControlViewport"><video id="privateControlVideo" autoplay playsinline tabindex="0"></video></div>
   <div class="private-control-foot">Clique na tela para enviar comandos. Use o teclado enquanto a visualização estiver selecionada. A atividade local do dono tem prioridade.</div>
 </section>
+
+<div id="gamepadCapturePanel" class="hidden" role="status" aria-live="polite">
+  <strong>🎮 Controle remoto · Captura do gamepad</strong>
+  <div id="gamepadCaptureStatus">Sessão privada conectada. Toque no botão para ativar a leitura do controle neste navegador.</div>
+  <div id="gamepadCaptureDetails">Aguardando ativação…</div>
+  <button id="gamepadConnect" type="button" >Ativar leitura do controle</button>
+</div>
 
 <!-- Ajustes -->
 <div id="settings" class="modal hidden">
@@ -1367,6 +1382,8 @@
     const video = $('privateControlVideo');
     if (video) { video.pause(); video.srcObject = null; }
     $('privateControlView')?.classList.add('hidden');
+    $('gamepadCapturePanel')?.classList.add('hidden');
+    if ($('gamepadConnect')) { $('gamepadConnect').disabled = false; $('gamepadConnect').textContent = 'Ativar leitura do controle'; }
     if (privateControl.popup && !privateControl.popup.closed) { privateControl.popupClosing = true; try { privateControl.popup.close(); } catch {} }
     privateControl.popup = null; privateControl.popupVideo = null; privateControl.popupStatus = null; privateControl.popupClosing = false;
     if (reason && wasController) toast(reason, true);
@@ -1458,7 +1475,7 @@
         privateControlStatus(text);
       }
     });
-    conn.on('open', () => { if (privateControl.conn === conn && privateControl.role === 'controller') startPrivateGamepadCapture(); });
+    conn.on('open', () => { if (privateControl.conn === conn && privateControl.role === 'controller') showGamepadCapturePanel(); });
     conn.on('close', () => { if (privateControl.conn === conn) stopPrivateControl('Conexão com o computador encerrada.'); });
     conn.on('error', () => { if (privateControl.conn === conn) stopPrivateControl('Falha na conexão privada.'); });
   }
@@ -1468,65 +1485,95 @@
     try { privateControl.conn.send({t:'control-input', command}); } catch {}
   }
 
+  function showGamepadCapturePanel() {
+    const panel = $('gamepadCapturePanel');
+    if (!panel || privateControl.role !== 'controller') return;
+    panel.classList.remove('hidden');
+    const status = $('gamepadCaptureStatus');
+    if (status && !privateControl.gamepadStop) status.textContent = 'Sessão privada conectada. Toque em “Ativar leitura do controle” e pressione um botão do controle.';
+  }
+
   function startPrivateGamepadCapture() {
-    if (privateControl.gamepadStop || privateControl.role !== 'controller' || !privateControl.conn?.open) return;
-    const popup = privateControl.popup;
-    if (!popup || popup.closed) return;
-    const popupNav = popup.navigator;
-    const status = popup.document.getElementById('gamepadStatus');
-    if (!popupNav || typeof popupNav.getGamepads !== 'function') {
-      if (status) status.textContent = '🎮 Este navegador não oferece a API Gamepad.';
-      privateControlStatus('Este navegador não oferece suporte à captura de controles.');
+    if (privateControl.gamepadStop || privateControl.role !== 'controller' || !privateControl.conn?.open || control.active !== me.id) return;
+    const nav = window.navigator;
+    const status = $('gamepadCaptureStatus');
+    const details = $('gamepadCaptureDetails');
+    const button = $('gamepadConnect');
+    if (!nav || typeof nav.getGamepads !== 'function') {
+      if (status) status.textContent = 'Este navegador não disponibiliza a Gamepad API. A captura por site não é possível neste navegador.';
+      if (details) details.textContent = `Navegador: ${nav?.userAgent || 'desconhecido'}\nAPI: indisponível`;
+      if (button) button.disabled = true;
+      privateControlStatus('Gamepad API indisponível neste navegador.');
       return;
     }
-    let raf = 0, lastSent = '', lastSentAt = 0, stopped = false, lastPadIndex = -1;
+    let raf = 0, lastSent = '', lastSentAt = 0, stopped = false, lastPadIndex = -1, lastOwnerStatus = '';
     const sendState = state => {
       if (!privateControl.conn?.open || privateControl.role !== 'controller' || control.active !== me.id) return;
       try { privateControl.conn.send({t:'control-gamepad-state', state}); } catch {}
     };
     const poll = now => {
-      if (stopped || popup.closed || privateControl.role !== 'controller' || !privateControl.conn?.open || control.active !== me.id) return;
+      if (stopped || privateControl.role !== 'controller' || !privateControl.conn?.open || control.active !== me.id) return;
       let pads = [];
-      try { pads = Array.from(popupNav.getGamepads() || []); } catch {}
+      try { pads = Array.from(nav.getGamepads() || []); } catch (error) {
+        if (status) status.textContent = 'O navegador bloqueou a leitura do controle. Toque na página e tente novamente.';
+      }
       const pad = pads.find(item => item && item.connected) || null;
       if (!pad) {
         if (lastPadIndex !== -1 || lastSent !== 'disconnected') {
           lastPadIndex = -1; lastSent = 'disconnected'; lastSentAt = now;
           sendState({connected:false,index:-1,id:'',mapping:'',buttons:[],axes:[]});
         }
-        if (status) status.textContent = '🎮 Nenhum controle detectado. Conecte um controle e pressione algum botão.';
+        if (status) status.textContent = 'Nenhum controle detectado. Conecte-o ao aparelho e pressione algum botão. Em celulares, mantenha esta página em primeiro plano.';
+        if (details) details.textContent = `Navegador: ${nav.userAgent}\nSlots consultados: ${pads.length}`;
       } else {
         const state = {
           connected:true,
           index:Math.max(0,Math.min(15,Number.isInteger(pad.index)?pad.index:0)),
           id:String(pad.id || 'Gamepad').slice(0,100),
           mapping:String(pad.mapping || '').slice(0,20),
-          buttons:Array.from(pad.buttons || []).slice(0,32).map(button => Math.max(0,Math.min(1,Number(button?.value ?? (button?.pressed ? 1 : 0)) || 0))),
-          axes:Array.from(pad.axes || []).slice(0,16).map(axis => Math.max(-1,Math.min(1,Number(axis) || 0)))
+          buttons:Array.from(pad.buttons || []).slice(0,32).map(b => Math.max(0,Math.min(1,Number(b?.value ?? (b?.pressed ? 1 : 0)) || 0))),
+          axes:Array.from(pad.axes || []).slice(0,16).map(a => Math.max(-1,Math.min(1,Number(a) || 0)))
         };
         const signature = JSON.stringify(state);
-        if (signature !== lastSent && now - lastSentAt >= 30 || now - lastSentAt >= 1000) {
+        if ((signature !== lastSent && now - lastSentAt >= 30) || now - lastSentAt >= 1000) {
           lastSent = signature; lastSentAt = now; lastPadIndex = state.index; sendState(state);
         }
-        if (status) status.textContent = `🎮 Detectado: ${state.id} · ${state.buttons.length} botões · ${state.axes.length} eixos · enviando`;
+        const activeButtons = state.buttons.map((v,i)=>v>.08?`${i}:${v.toFixed(2)}`:null).filter(Boolean).join('  ') || 'nenhum';
+        const activeAxes = state.axes.map((v,i)=>Math.abs(v)>.08?`${i}:${v.toFixed(2)}`:null).filter(Boolean).join('  ') || 'centro';
+        if (status) status.textContent = `Controle detectado e transmitindo · ${state.id}`;
+        if (details) details.textContent = `Índice: ${state.index} | Mapeamento: ${state.mapping || 'genérico'}\nBotões ativos: ${activeButtons}\nEixos: ${activeAxes}`;
+        if (lastOwnerStatus !== 'Controle conectado e enviando dados ao computador.') { lastOwnerStatus = 'Controle conectado e enviando dados ao computador.'; privateControlStatus(lastOwnerStatus); }
       }
-      raf = popup.requestAnimationFrame(poll);
+      raf = window.requestAnimationFrame(poll);
     };
-    const onConnected = () => { try { popupNav.getGamepads(); } catch {} };
-    popup.addEventListener('gamepadconnected', onConnected);
-    popup.addEventListener('gamepaddisconnected', onConnected);
-    const onWake = () => { try { popupNav.getGamepads(); } catch {} };
-    popup.document.addEventListener('pointerdown', onWake, {passive:true});
+    const wake = () => { try { nav.getGamepads(); } catch {} };
+    const onConnected = event => {
+      wake();
+      if (status) status.textContent = `Evento de controle detectado: ${event.gamepad?.id || 'Gamepad'}. Lendo…`;
+    };
+    window.addEventListener('gamepadconnected', onConnected);
+    window.addEventListener('gamepaddisconnected', wake);
+    window.addEventListener('focus', wake);
+    document.addEventListener('visibilitychange', wake);
+    document.addEventListener('pointerdown', wake, {passive:true});
     privateControl.gamepadStop = () => {
       if (stopped) return; stopped = true;
-      try { if (raf) popup.cancelAnimationFrame(raf); } catch {}
-      try { popup.removeEventListener('gamepadconnected', onConnected); popup.removeEventListener('gamepaddisconnected', onConnected); popup.document.removeEventListener('pointerdown', onWake); } catch {}
+      try { if (raf) window.cancelAnimationFrame(raf); } catch {}
+      window.removeEventListener('gamepadconnected', onConnected);
+      window.removeEventListener('gamepaddisconnected', wake);
+      window.removeEventListener('focus', wake);
+      document.removeEventListener('visibilitychange', wake);
+      document.removeEventListener('pointerdown', wake);
       sendState({connected:false,index:-1,id:'',mapping:'',buttons:[],axes:[]});
-      if (status && !popup.closed) status.textContent = '🎮 Captura do controle encerrada.';
+      if (status) status.textContent = 'Captura do controle encerrada.';
+      if (button) { button.disabled = false; button.textContent = 'Ativar leitura do controle'; }
     };
-    if (status) status.textContent = '🎮 Procurando controle conectado…';
-    raf = popup.requestAnimationFrame(poll);
+    if (button) { button.disabled = true; button.textContent = 'Leitura ativada'; }
+    if (status) status.textContent = 'Procurando controle… pressione um botão para o navegador disponibilizá-lo.';
+    raf = window.requestAnimationFrame(poll);
   }
+
+  if ($('gamepadConnect')) $('gamepadConnect').addEventListener('click', startPrivateGamepadCapture);
 
   function attachPrivateVideo(call, mediaStream) {
     if (call.peer !== control.ownerId || !control.allowedIds.has(me.id) || !call.metadata || call.metadata.purpose !== 'private-control-video' || call.metadata.ownerId !== control.ownerId) { try { call.close(); } catch {} return; }
@@ -1562,7 +1609,7 @@
     if (video.readyState >= 1) describePrivateStream();
     privateControlStatus('Recebendo vídeo privado…');
     video.focus();
-    startPrivateGamepadCapture();
+    showGamepadCapturePanel();
     const mapPoint = event => {
       const rect = video.getBoundingClientRect();
       const vw = video.videoWidth || rect.width, vh = video.videoHeight || rect.height;
