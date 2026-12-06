@@ -448,6 +448,45 @@
     .dock { width: calc(100vw - 24px); justify-content: center; }
     .dock button#startShare, .dock button#stopShare { flex: 1; }
   }
+
+  /* TelaNexo mobile: sala vertical, vídeo responsivo e dock respeitando a área segura do aparelho. */
+  @media (max-width: 768px) {
+    html, body { min-height: 100%; }
+    #app { min-height: 100dvh; height: 100dvh; overflow: hidden; }
+    .top { min-height: 58px; padding: 8px 12px; flex-wrap: nowrap; }
+    .top .logo { font-size: 15px; white-space: nowrap; }
+    .top #copyCode { max-width: 42vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .top .me-chip { display: none; }
+    .top #copyLink { display: none; }
+    .body { min-height: 0; overflow: hidden; }
+    .stage { width: 100%; min-width: 0; padding: 12px 12px calc(92px + env(safe-area-inset-bottom)); overflow-y: auto; overscroll-behavior: contain; }
+    .grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+    .tile { width: 100%; border-radius: 15px; }
+    .tile video { width: 100%; height: auto; aspect-ratio: 16 / 9; max-height: 42dvh; object-fit: contain; }
+    .tag { left: 9px; bottom: 9px; padding: 4px 8px; font-size: 12px; }
+    .ctl { top: 8px; right: 8px; opacity: 1; }
+    .ctl button { padding: 7px 9px; font-size: 12px; }
+    .empty { min-height: 36dvh; padding: 18px 12px; }
+    .dock { left: 0; right: 0; bottom: 0; transform: none; width: 100%; max-width: none; border-radius: 18px 18px 0 0; padding: 9px 12px calc(9px + env(safe-area-inset-bottom)); gap: 8px; justify-content: stretch; }
+    .dock button { min-height: 46px; padding: 10px 12px; font-size: 13px; }
+    .dock button#startShare, .dock button#stopShare { flex: 1 1 auto; min-width: 0; }
+    .dock button#openSettings2, .dock button#leaveBtn { flex: 0 0 auto; }
+    .side { top: 58px; bottom: calc(72px + env(safe-area-inset-bottom)); width: min(92vw, 390px); border-radius: 16px 0 0 16px; padding: 14px; }
+    .side.open { display: flex; }
+    #privateControlView { padding: 8px; padding-top: calc(8px + env(safe-area-inset-top)); padding-bottom: calc(8px + env(safe-area-inset-bottom)); }
+    .private-control-head { align-items: center; }
+    #privateControlStatus { flex-basis: 100%; order: 3; }
+    #privateControlViewport { min-height: 0; }
+    #gamepadCapturePanel { max-height: 25dvh; }
+  }
+  @media (max-width: 420px) {
+    .top #togglePeople { padding: 8px; }
+    .top #openSettings { padding: 8px; }
+    .dock { gap: 6px; padding-left: 8px; padding-right: 8px; }
+    .dock button { padding: 9px 8px; font-size: 12px; }
+    .dock button#openSettings2, .dock button#leaveBtn { min-width: 42px; }
+  }
+
   #togglePeople { display: none; }
 
   /* Refinamento visual: identidade própria e microinterações */
@@ -1410,9 +1449,15 @@
       if (!prepared) throw new Error('Não foi possível preparar a captura privada.');
       const captured = await navigator.mediaDevices.getDisplayMedia({ video:{ frameRate:{ ideal:30, max:30 } }, audio:false });
       if (ownControl.active !== controllerId) { captured.getTracks().forEach(t=>t.stop()); throw new Error('A autorização foi encerrada.'); }
-      privateControl.stream = captured;
       const videoTrack = captured.getVideoTracks()[0];
-      if (videoTrack) videoTrack.onended = () => { sendControlPacket({t:'control-revoke',ownerId:me.id}); stopPrivateControl('A captura privada foi encerrada.'); };
+      if (!videoTrack || videoTrack.readyState !== 'live') {
+        captured.getTracks().forEach(track => { try { track.stop(); } catch {} });
+        throw new Error('A fonte selecionada não iniciou uma faixa de vídeo ativa. Feche o seletor e escolha novamente a tela ou janela correta.');
+      }
+      privateControl.stream = captured;
+      videoTrack.onended = () => { sendControlPacket({t:'control-revoke',ownerId:me.id}); stopPrivateControl('A captura privada foi encerrada.'); };
+      videoTrack.onmute = () => privateControlStatus('A captura foi pausada pelo Windows ou pela fonte selecionada…');
+      videoTrack.onunmute = () => privateControlStatus('A captura voltou a transmitir vídeo.');
       const call = peer.call(controllerId, captured, { metadata:{ purpose:'private-control-video', ownerId:me.id } });
       if (!call) throw new Error('Não foi possível abrir o vídeo privado.');
       privateControl.call = call;
@@ -1622,16 +1667,18 @@
         privateControlStatus('Conexão aberta, mas o computador não enviou uma faixa de vídeo.');
         return;
       }
-      privateControlStatus(`Vídeo recebido (${track.readyState}${track.muted ? ', aguardando imagem' : ''}).`);
+      privateControlStatus(`Faixa de vídeo recebida (${track.readyState}${track.muted ? ', aguardando imagem' : ''}).`);
       video.play().then(() => {
-        privateControlStatus('Vídeo privado conectado. Clique na tela para controlar.');
+        if (track.muted) privateControlStatus('Conexão recebida, mas a captura do PC ainda não está enviando quadros. Verifique a tela/janela selecionada no computador.');
+        else privateControlStatus('Vídeo privado reproduzindo. Clique na tela para controlar.');
       }).catch(error => {
-        privateControlStatus('O navegador bloqueou a reprodução do vídeo: ' + (error?.message || error));
+        privateControlStatus('Vídeo recebido, mas a reprodução falhou: ' + (error?.message || error));
       });
     };
     video.onloadedmetadata = describePrivateStream;
     mediaStream.getVideoTracks().forEach(track => {
-      track.onunmute = () => { video.play().catch(() => {}); };
+      track.onunmute = () => { video.play().then(() => privateControlStatus('Vídeo privado reproduzindo. Clique na tela para controlar.')).catch(() => {}); };
+      track.onmute = () => privateControlStatus('A conexão continua ativa, mas o vídeo está temporariamente sem quadros.');
       track.onended = () => privateControlStatus('A captura de vídeo do computador foi encerrada.');
     });
     if (video.readyState >= 1) describePrivateStream();
@@ -2055,7 +2102,7 @@
   };
   $('requestControl').onclick=()=>{
     if (!control.enabled || !control.ownerId || !control.allowedIds.has(me.id) || control.active || control.requestId) return;
-    if (!openPrivateControlTab()) return;
+    // A sessão privada usa a sobreposição da própria sala; não abrir about:blank.
     control.requestId=crypto.randomUUID ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     sendControlPacket({t:'control-request',target:control.ownerId,requestId:control.requestId});
     privateControlStatus('Solicitação enviada. Aguardando o dono do computador…');
