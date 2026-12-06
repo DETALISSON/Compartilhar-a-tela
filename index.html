@@ -1558,6 +1558,8 @@
     participants.set(id, { name:safeName, avatar:safeAvatar || (old && old.avatar) || null });
     if (isNew && announce) toast(safeName + ' entrou na sala');
     renderPeople();
+    // Mantém a lista de autorização atualizada quando alguém entra na sala.
+    renderControlPanel();
     if (stream) callPeer(id);
   }
 
