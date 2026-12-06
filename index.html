@@ -1007,7 +1007,9 @@
   const me = { id: null, name: '', avatar: null };
   // participants: Map<id, { name, avatar }>
   const participants = new Map();
-  const control = { ownerId:null, enabled:false, allowedIds:new Set(), queue:[], permissionRequests:[], active:null, requestId:null }; 
+  // Estado remoto selecionado (PC de outra pessoa) e estado local do meu PC são independentes.
+  const control = { ownerId:null, enabled:false, allowedIds:new Set(), queue:[], permissionRequests:[], active:null, requestId:null };
+  const ownControl = { enabled:false, allowedIds:new Set(), queue:[], permissionRequests:[], active:null };
   const privateControl = { token:null, controllerId:null, conn:null, call:null, stream:null, startingFor:null, role:null, localActivityOff:null, popup:null, popupClosing:false, pendingCall:null };
   let privateMoveAt = 0;
   const hubConns = new Map();
@@ -1354,7 +1356,7 @@
   }
 
   async function startPrivateControl(controllerId) {
-    if (!window.desktopControl?.isDesktopApp || !validPeerId(controllerId) || control.ownerId !== me.id || control.active !== controllerId || privateControl.startingFor === controllerId) return;
+    if (!window.desktopControl?.isDesktopApp || !validPeerId(controllerId) || ownControl.active !== controllerId || privateControl.startingFor === controllerId) return;
     stopPrivateControl('');
     privateControl.startingFor = controllerId;
     privateControl.role = 'owner';
@@ -1362,7 +1364,7 @@
     privateControlStatus('Preparando sessão privada…');
     try {
       const session = await window.desktopControl.startSession(controllerId);
-      if (!session?.ok || control.active !== controllerId) throw new Error(session?.error || 'Não foi possível iniciar a proteção de entrada.');
+      if (!session?.ok || ownControl.active !== controllerId) throw new Error(session?.error || 'Não foi possível iniciar a proteção de entrada.');
       privateControl.token = session.token;
       const conn = peer.connect(controllerId, { metadata:{ purpose:'private-control', ownerId:me.id }, reliable:true, serialization:'json' });
       privateControl.conn = conn;
@@ -1370,10 +1372,10 @@
       const prepared = await window.desktopControl.preparePrivateCapture();
       if (!prepared) throw new Error('Não foi possível preparar a captura privada.');
       const captured = await navigator.mediaDevices.getDisplayMedia({ video:{ frameRate:{ ideal:30, max:30 } }, audio:false });
-      if (control.active !== controllerId) { captured.getTracks().forEach(t=>t.stop()); throw new Error('A autorização foi encerrada.'); }
+      if (ownControl.active !== controllerId) { captured.getTracks().forEach(t=>t.stop()); throw new Error('A autorização foi encerrada.'); }
       privateControl.stream = captured;
       const videoTrack = captured.getVideoTracks()[0];
-      if (videoTrack) videoTrack.onended = () => { sendControlPacket({t:'control-revoke'}); stopPrivateControl('A captura privada foi encerrada.'); };
+      if (videoTrack) videoTrack.onended = () => { sendControlPacket({t:'control-revoke',ownerId:me.id}); stopPrivateControl('A captura privada foi encerrada.'); };
       const call = peer.call(controllerId, captured, { metadata:{ purpose:'private-control-video', ownerId:me.id } });
       if (!call) throw new Error('Não foi possível abrir o vídeo privado.');
       privateControl.call = call;
@@ -1391,24 +1393,24 @@
       try { await window.desktopControl?.cancelPrivateCapture?.(); } catch {}
       stopPrivateControl('');
       toast('Não foi possível iniciar o controle privado: ' + (error?.message || error), true);
-      if (control.active === controllerId) sendControlPacket({t:'control-revoke'});
+      if (ownControl.active === controllerId) sendControlPacket({t:'control-revoke',ownerId:me.id});
     }
   }
 
   function setupOwnerControlConn(conn, controllerId) {
     conn.on('data', async message => {
-      if (!message || privateControl.role !== 'owner' || conn.peer !== controllerId || privateControl.controllerId !== conn.peer || control.ownerId !== me.id || control.active !== conn.peer) return;
+      if (!message || privateControl.role !== 'owner' || conn.peer !== controllerId || privateControl.controllerId !== conn.peer || ownControl.active !== conn.peer) return;
       if (message.t === 'control-input') {
         const result = await window.desktopControl.sendInput(privateControl.token, controllerId, message.command);
         if (!result?.ok && result?.reason === 'worker-not-ready') {
           try { conn.send({t:'control-paused', reason:'Preparando o controle seguro do Windows…'}); } catch {}
         }
       } else if (message.t === 'control-stop') {
-        sendControlPacket({t:'control-revoke'});
+        sendControlPacket({t:'control-revoke',ownerId:me.id});
       }
     });
-    conn.on('close', () => { if (privateControl.conn === conn && control.active === controllerId) sendControlPacket({t:'control-revoke'}); });
-    conn.on('error', () => { if (privateControl.conn === conn && control.active === controllerId) sendControlPacket({t:'control-revoke'}); });
+    conn.on('close', () => { if (privateControl.conn === conn && ownControl.active === controllerId) sendControlPacket({t:'control-revoke',ownerId:me.id}); });
+    conn.on('error', () => { if (privateControl.conn === conn && ownControl.active === controllerId) sendControlPacket({t:'control-revoke',ownerId:me.id}); });
   }
 
   function setupControllerControlConn(conn) {
@@ -1497,7 +1499,7 @@
 
   $('privateControlExit').onclick = () => {
     if (privateControl.role === 'controller' && privateControl.conn?.open) { try { privateControl.conn.send({t:'control-stop'}); } catch {} }
-    if (privateControl.role === 'owner') sendControlPacket({t:'control-revoke'});
+    if (privateControl.role === 'owner') sendControlPacket({t:'control-revoke',ownerId:me.id});
     else stopPrivateControl('');
   };
 
@@ -1672,25 +1674,24 @@
   }
   function controlName(id) { return id === me.id ? me.name : (participants.get(id)?.name || 'Participante'); }
   function renderControlPanel() {
-    const isOwner = control.ownerId === me.id;
-    const canClaimOwner = !control.ownerId && !!window.desktopControl?.isDesktopApp;
-    $('controlOwnerActions').classList.toggle('hidden', !isOwner && !canClaimOwner);
-    $('controlGuestActions').classList.toggle('hidden', isOwner);
-    if (!control.ownerId && !window.desktopControl?.isDesktopApp) $('controlGuestActions').classList.remove('hidden');
-    $('enableControlRequests').classList.toggle('hidden', control.enabled);
+    const isDesktop = !!window.desktopControl?.isDesktopApp;
+    const isLocalOwner = isDesktop;
+    $('controlOwnerActions').classList.toggle('hidden', !isLocalOwner);
+    $('controlGuestActions').classList.toggle('hidden', !participants.size);
+    $('enableControlRequests').classList.toggle('hidden', ownControl.enabled);
     $('controlAllowedList').replaceChildren();
-    if (isOwner || canClaimOwner) {
+    if (isLocalOwner) {
       if (!participants.size) { const empty=document.createElement('p'); empty.className='mut'; empty.textContent='Aguardando outros participantes entrarem na sala.'; $('controlAllowedList').append(empty); }
       participants.forEach((p,id)=>{
         const label=document.createElement('label'); label.style.cssText='display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px solid var(--border,rgba(255,255,255,.12));border-radius:10px;cursor:pointer';
-        const check=document.createElement('input'); check.type='checkbox'; check.value=id; check.checked=control.allowedIds.has(id); check.disabled=control.enabled; check.style.cssText='width:16px;height:16px;accent-color:#7774ff';
+        const check=document.createElement('input'); check.type='checkbox'; check.value=id; check.checked=ownControl.allowedIds.has(id); check.disabled=ownControl.enabled; check.style.cssText='width:16px;height:16px;accent-color:#7774ff';
         const name=document.createElement('span'); name.textContent=p.name; name.style.cssText='font-size:13px'; label.append(check,name); $('controlAllowedList').append(label);
       });
     }
-    $('disableControlRequests').classList.toggle('hidden', !control.enabled);
-    $('releaseControlOwner').classList.toggle('hidden', !isOwner);
-    $('revokeControl').classList.toggle('hidden', !control.active);
-    $('controlStatus').textContent = !control.ownerId ? (window.desktopControl?.isDesktopApp ? 'Ninguém configurou o controle ainda. Selecione quem poderá solicitar.' : 'Aguardando o dono do computador abrir o TelaNexo para Windows e configurar as permissões.') : (isOwner ? (control.enabled ? `Aceitando solicitações de ${control.allowedIds.size} participante(s).` : 'Você é o dono do computador. Solicitações desativadas.') : (control.allowedIds.has(me.id) ? `Dono do computador: ${controlName(control.ownerId)} · você pode solicitar controle.` : `Dono do computador: ${controlName(control.ownerId)} · você não está autorizado a solicitar controle.`));
+    $('disableControlRequests').classList.toggle('hidden', !ownControl.enabled);
+    $('releaseControlOwner').classList.add('hidden');
+    $('revokeControl').classList.toggle('hidden', !ownControl.active);
+    $('controlStatus').textContent = !isDesktop ? (control.ownerId ? `PC selecionado: ${controlName(control.ownerId)}.` : 'Selecione um participante para solicitar acesso ao computador.') : (ownControl.enabled ? `Seu PC está aceitando solicitações de ${ownControl.allowedIds.size} participante(s).` : 'Configure quem poderá solicitar acesso ao seu PC. Ninguém é autorizado automaticamente.');
     $('controlQueue').replaceChildren();
     $('controlPermissionQueue').replaceChildren();
     const targetSelect=$('controlTargetSelect');
@@ -1698,26 +1699,21 @@
     participants.forEach((p,id)=>{ const opt=document.createElement('option'); opt.value=id; opt.textContent=p.name; targetSelect.append(opt); });
     if ([...participants.keys()].includes(previousTarget)) targetSelect.value=previousTarget;
     $('requestPermission').disabled=!targetSelect.value || targetSelect.value===me.id;
-    if (isOwner) {
-      if (!control.permissionRequests.length) { const empty=document.createElement('p'); empty.className='mut'; empty.textContent='Nenhum pedido de autorização.'; $('controlPermissionQueue').append(empty); }
-      control.permissionRequests.forEach(item=>{ const line=document.createElement('div'); line.className='person'; line.style.flexWrap='wrap'; const name=document.createElement('strong'); name.textContent=controlName(item.from)+' quer acessar este PC'; const allow=document.createElement('button'); allow.className='sec'; allow.textContent='Autorizar'; allow.onclick=()=>{ if(!control.allowedIds.has(item.from) && control.allowedIds.size<16) control.allowedIds.add(item.from); control.enabled=control.allowedIds.size>0; control.permissionRequests=control.permissionRequests.filter(q=>q.from!==item.from); sendControlPacket({t:'control-allow',allowedIds:[...control.allowedIds]}); sendControlPacket({t:'control-permission-approve',target:item.from,requestId:item.requestId}); renderControlPanel(); }; const deny=document.createElement('button'); deny.className='sec'; deny.textContent='Recusar'; deny.onclick=()=>{ control.permissionRequests=control.permissionRequests.filter(q=>q.from!==item.from); sendControlPacket({t:'control-permission-deny',target:item.from,requestId:item.requestId}); renderControlPanel(); }; line.append(name,allow,deny); $('controlPermissionQueue').append(line); });
-      if (!control.queue.length) { const empty=document.createElement('p'); empty.className='mut'; empty.textContent='Nenhuma solicitação aguardando.'; $('controlQueue').append(empty); }
-      control.queue.forEach(item => {
-        const line=document.createElement('div'); line.className='person'; line.style.flexWrap='wrap';
-        const name=document.createElement('strong'); name.textContent=controlName(item.from);
-        const approve=document.createElement('button'); approve.className='sec'; approve.textContent='Aprovar'; approve.onclick=()=>sendControlPacket({t:'control-approve',target:item.from,requestId:item.requestId});
-        const deny=document.createElement('button'); deny.className='sec'; deny.textContent='Recusar'; deny.onclick=()=>sendControlPacket({t:'control-deny',target:item.from,requestId:item.requestId});
-        line.append(name,approve,deny); $('controlQueue').append(line);
-      });
-      if (control.active) { const active=document.createElement('p'); active.textContent=`Controlador atual: ${controlName(control.active)}`; $('controlQueue').prepend(active); }
-    } else {
-      const authorized=control.enabled && control.allowedIds.has(me.id);
-      $('requestControl').classList.toggle('hidden',!authorized);
-      $('requestPermission').classList.toggle('hidden',authorized || !controlTargetSelect.value);
-      $('requestControl').disabled = !authorized || !!control.active || control.requestId !== null;
-      $('requestControl').textContent = control.requestId ? 'Solicitação enviada' : (control.active ? 'Controle em uso' : 'Solicitar controle');
-      $('myControlStatus').textContent = control.active === me.id ? 'Você recebeu autorização para controlar.' : (control.requestId ? 'Aguardando aprovação do dono do computador.' : '');
+    // Pedidos destinados a este computador, independentemente de qual PC estou tentando acessar.
+    if (isDesktop) {
+      if (!ownControl.permissionRequests.length) { const empty=document.createElement('p'); empty.className='mut'; empty.textContent='Nenhum pedido de autorização para este PC.'; $('controlPermissionQueue').append(empty); }
+      ownControl.permissionRequests.forEach(item=>{ const line=document.createElement('div'); line.className='person'; line.style.flexWrap='wrap'; const name=document.createElement('strong'); name.textContent=controlName(item.from)+' quer acessar este PC'; const allow=document.createElement('button'); allow.className='sec'; allow.textContent='Autorizar'; allow.onclick=()=>{ if(!ownControl.allowedIds.has(item.from) && ownControl.allowedIds.size<16) ownControl.allowedIds.add(item.from); ownControl.enabled=ownControl.allowedIds.size>0; ownControl.permissionRequests=ownControl.permissionRequests.filter(q=>q.from!==item.from); sendControlPacket({t:'control-allow',ownerId:me.id,allowedIds:[...ownControl.allowedIds]}); sendControlPacket({t:'control-permission-approve',target:item.from,ownerId:me.id,requestId:item.requestId}); renderControlPanel(); }; const deny=document.createElement('button'); deny.className='sec'; deny.textContent='Recusar'; deny.onclick=()=>{ ownControl.permissionRequests=ownControl.permissionRequests.filter(q=>q.from!==item.from); sendControlPacket({t:'control-permission-deny',target:item.from,ownerId:me.id,requestId:item.requestId}); renderControlPanel(); }; line.append(name,allow,deny); $('controlPermissionQueue').append(line); });
+      if (!ownControl.queue.length) { const empty=document.createElement('p'); empty.className='mut'; empty.textContent='Nenhuma solicitação de controle aguardando.'; $('controlQueue').append(empty); }
+      ownControl.queue.forEach(item=>{ const line=document.createElement('div'); line.className='person'; line.style.flexWrap='wrap'; const name=document.createElement('strong'); name.textContent=controlName(item.from); const approve=document.createElement('button'); approve.className='sec'; approve.textContent='Aprovar'; approve.onclick=()=>sendControlPacket({t:'control-approve',ownerId:me.id,target:item.from,requestId:item.requestId}); const deny=document.createElement('button'); deny.className='sec'; deny.textContent='Recusar'; deny.onclick=()=>sendControlPacket({t:'control-deny',ownerId:me.id,target:item.from,requestId:item.requestId}); line.append(name,approve,deny); $('controlQueue').append(line); });
+      if (ownControl.active) { const active=document.createElement('p'); active.textContent=`Controlador atual: ${controlName(ownControl.active)}`; $('controlQueue').prepend(active); }
     }
+    const selectedOwner=targetSelect.value;
+    const authorized=!!control.ownerId && control.ownerId===selectedOwner && control.enabled && control.allowedIds.has(me.id);
+    $('requestControl').classList.toggle('hidden',!authorized);
+    $('requestPermission').classList.toggle('hidden',authorized || !targetSelect.value);
+    $('requestControl').disabled = !authorized || !!control.active || control.requestId !== null;
+    $('requestControl').textContent = control.requestId ? 'Solicitação enviada' : (control.active ? 'Controle em uso' : 'Solicitar controle');
+    $('myControlStatus').textContent = control.active === me.id ? 'Você recebeu autorização para controlar.' : (control.requestId ? 'Aguardando aprovação do dono do computador.' : '');
   }
   function handleControlPacket(m) {
     if (!m || typeof m.from !== 'string') return;
@@ -1739,18 +1735,17 @@
     }
     if (m.t === 'control-permission-request') {
       if (m.target !== me.id || !window.desktopControl?.isDesktopApp || m.from === me.id) return;
-      if (control.ownerId && control.ownerId !== me.id) return;
-      control.ownerId=me.id;
-      sendControlPacket({t:'control-enable'});
-      if (!control.permissionRequests.some(q=>q.from===m.from)) control.permissionRequests.push({from:m.from,requestId:String(m.requestId||'').slice(0,80)});
+      if (!ownControl.permissionRequests.some(q=>q.from===m.from)) ownControl.permissionRequests.push({from:m.from,requestId:String(m.requestId||'').slice(0,80)});
       renderControlPanel();
     } else if (m.t === 'control-permission-approve') {
-      if (m.target !== me.id || m.from !== control.ownerId) return;
+      if (m.target !== me.id || (m.ownerId && m.from !== m.ownerId)) return;
+      control.ownerId=m.from; control.allowedIds.add(me.id); control.enabled=true;
       privateControlStatus('Autorização concedida. Agora você pode solicitar o controle.');
     } else if (m.t === 'control-permission-deny') {
-      if (m.target !== me.id || m.from !== control.ownerId) return;
+      if (m.target !== me.id || (m.ownerId && m.from !== m.ownerId)) return;
       privateControlStatus('O participante recusou sua solicitação de autorização.');
     } else     if (m.t === 'control-allow') {
+      if (m.ownerId === me.id) { ownControl.allowedIds = new Set(m.allowedIds.filter(validPeerId).slice(0,16)); ownControl.enabled=ownControl.allowedIds.size>0; renderControlPanel(); return; }
       if (m.from !== control.ownerId || !Array.isArray(m.allowedIds)) return;
       // A autorização vem do dono; a lista visual de participantes pode estar atrasada.
       control.allowedIds = new Set(m.allowedIds.filter(validPeerId).slice(0,16));
@@ -1759,6 +1754,8 @@
       if (control.active && !control.allowedIds.has(control.active)) { control.active=null; if (control.ownerId === me.id || privateControl.role || privateControl.pendingCall) stopPrivateControl(''); }
       if (!control.allowedIds.size) { control.enabled=false; control.allowedIds.clear(); control.queue=[]; control.active=null; }
     } else if (m.t === 'control-enable') {
+      // O estado local do computador não ocupa o slot remoto selecionado.
+      if (m.ownerId === m.from) return;
       if (control.ownerId && control.ownerId !== m.from) return;
       if (!control.ownerId) control.ownerId=m.from;
       control.enabled=control.allowedIds.size > 0; control.queue=[]; control.active=null;
@@ -1772,36 +1769,39 @@
       if (control.requestId) control.requestId=null;
       if (control.ownerId === me.id || privateControl.role || privateControl.pendingCall) stopPrivateControl('');
     } else if (m.t === 'control-request') {
-      if (m.target !== control.ownerId || !control.enabled || !control.allowedIds.has(m.from) || m.from === control.ownerId || control.active) return;
-      if (!control.queue.some(q=>q.from===m.from)) control.queue.push({from:m.from,requestId:String(m.requestId||'').slice(0,80)});
+      if (m.target === me.id) { if (!ownControl.enabled || !ownControl.allowedIds.has(m.from) || ownControl.active) return; if (!ownControl.queue.some(q=>q.from===m.from)) ownControl.queue.push({from:m.from,requestId:String(m.requestId||'').slice(0,80)}); }
+      else if (m.target === control.ownerId && control.enabled && control.allowedIds.has(m.from) && !control.active && !control.queue.some(q=>q.from===m.from)) control.queue.push({from:m.from,requestId:String(m.requestId||'').slice(0,80)});
     } else if (m.t === 'control-approve') {
-      if (m.from !== control.ownerId || !control.enabled || !control.allowedIds.has(m.target) || !control.queue.some(q=>q.from===m.target && q.requestId===m.requestId)) return;
-      control.queue=[]; control.active=m.target;
+      if (m.ownerId === me.id && m.from === me.id) { if (!ownControl.enabled || !ownControl.allowedIds.has(m.target) || !ownControl.queue.some(q=>q.from===m.target && q.requestId===m.requestId)) return; ownControl.queue=[]; ownControl.active=m.target; startPrivateControl(m.target); }
+      else { if (m.from !== control.ownerId || !control.enabled || !control.allowedIds.has(m.target) || !control.queue.some(q=>q.from===m.target && q.requestId===m.requestId)) return; control.queue=[]; control.active=m.target; }
       if (m.target === me.id) {
         control.requestId=null;
         if (privateControl.pendingCall) { const pending=privateControl.pendingCall; privateControl.pendingCall=null; attachPrivateVideo(pending.call,pending.mediaStream); }
       }
-      if (control.ownerId === me.id) startPrivateControl(m.target);
     } else if (m.t === 'control-deny') {
-      if (m.from !== control.ownerId) return;
-      control.queue=control.queue.filter(q=>q.from!==m.target);
+      if (m.ownerId === me.id && m.from === me.id) { ownControl.queue=ownControl.queue.filter(q=>q.from!==m.target); if (ownControl.active===m.target) { ownControl.active=null; stopPrivateControl(''); } }
+      else if (m.from === control.ownerId) control.queue=control.queue.filter(q=>q.from!==m.target);
+      else return;
       if (m.target===me.id) { control.requestId=null; privateControlStatus('Solicitação recusada pelo dono do computador.'); }
     } else if (m.t === 'control-cancel') {
-      if (m.target !== control.ownerId || !control.allowedIds.has(m.from)) return;
-      control.queue=control.queue.filter(q=>q.from!==m.from);
+      if (m.target === me.id && ownControl.allowedIds.has(m.from)) ownControl.queue=ownControl.queue.filter(q=>q.from!==m.from);
+      else if (m.target === control.ownerId && control.allowedIds.has(m.from)) control.queue=control.queue.filter(q=>q.from!==m.from);
+      else return;
       if (m.from === me.id) control.requestId=null;
-      if (control.active === m.from) { control.active=null; if (control.ownerId === me.id || m.from === me.id || privateControl.role || privateControl.pendingCall) stopPrivateControl(''); }
+      if (ownControl.active === m.from) { ownControl.active=null; stopPrivateControl(''); }
+      if (control.active === m.from) { control.active=null; if (m.from === me.id || privateControl.role || privateControl.pendingCall) stopPrivateControl(''); }
     } else if (m.t === 'control-revoke') {
-      if (m.from !== control.ownerId) return;
-      control.active=null; control.queue=[]; control.requestId=null;
+      if (m.ownerId === me.id && m.from === me.id) { ownControl.active=null; ownControl.queue=[]; stopPrivateControl(''); }
+      else if (m.from === control.ownerId) { control.active=null; control.queue=[]; control.requestId=null; }
+      else return;
       if (control.ownerId === me.id || privateControl.role || privateControl.pendingCall) stopPrivateControl('');
     }
     renderControlPanel();
   }
-  $('enableControlRequests').onclick=()=>{ if (!window.desktopControl?.isDesktopApp) { toast('A administração do controle só pode ser ativada no TelaNexo para Windows.', true); return; } if (control.ownerId && control.ownerId!==me.id) { toast('Já existe um dono do computador definido nesta sala.', true); return; } const selected=[...$('controlAllowedList').querySelectorAll('input[type=checkbox]:checked')].map(el=>el.value); if (!selected.length) { toast('Selecione pelo menos uma pessoa. Ninguém será autorizado por padrão.', true); return; } control.ownerId=me.id; control.allowedIds=new Set(selected); sendControlPacket({t:'control-enable'}); sendControlPacket({t:'control-allow',allowedIds:selected}); renderControlPanel(); };
-  $('disableControlRequests').onclick=()=>sendControlPacket({t:'control-disable'});
-  $('releaseControlOwner').onclick=()=>{ if(control.ownerId!==me.id) return; if(!confirm('Liberar a função de dono deste PC? Outra pessoa poderá configurar o controle remoto nesta sala.')) return; sendControlPacket({t:'control-release'}); };
-  $('revokeControl').onclick=()=>sendControlPacket({t:'control-revoke'});
+  $('enableControlRequests').onclick=()=>{ if (!window.desktopControl?.isDesktopApp) { toast('A administração do controle só pode ser ativada no TelaNexo para Windows.', true); return; } const selected=[...$('controlAllowedList').querySelectorAll('input[type=checkbox]:checked')].map(el=>el.value); if (!selected.length) { toast('Selecione pelo menos uma pessoa. Ninguém será autorizado por padrão.', true); return; } ownControl.allowedIds=new Set(selected); ownControl.enabled=true; sendControlPacket({t:'control-enable',ownerId:me.id}); sendControlPacket({t:'control-allow',ownerId:me.id,allowedIds:selected}); renderControlPanel(); };
+  $('disableControlRequests').onclick=()=>{ ownControl.enabled=false; ownControl.queue=[]; ownControl.active=null; sendControlPacket({t:'control-disable',ownerId:me.id}); renderControlPanel(); };
+  $('releaseControlOwner').onclick=()=>{};
+  $('revokeControl').onclick=()=>sendControlPacket({t:'control-revoke',ownerId:me.id});
   $('controlTargetSelect').onchange=()=>renderControlPanel();
   $('requestPermission').onclick=()=>{
     const target=$('controlTargetSelect').value;
@@ -1876,8 +1876,12 @@
     const p = participants.get(id);
     if (!p) return;
     participants.delete(id);
-    if (control.ownerId === me.id && control.active === id) { sendControlPacket({t:'control-revoke'}); stopPrivateControl(''); }
+    if (ownControl.active === id) { sendControlPacket({t:'control-revoke',ownerId:me.id}); stopPrivateControl(''); }
     if (control.ownerId === id) { if (privateControl.role || privateControl.pendingCall) stopPrivateControl(''); control.ownerId=null; control.enabled=false; control.queue=[]; control.active=null; control.requestId=null; renderControlPanel(); }
+    ownControl.permissionRequests=ownControl.permissionRequests.filter(q=>q.from!==id);
+    ownControl.queue=ownControl.queue.filter(q=>q.from!==id);
+    if (ownControl.allowedIds.has(id)) ownControl.allowedIds.delete(id);
+    if (ownControl.active===id) { ownControl.active=null; stopPrivateControl(''); }
     control.permissionRequests=control.permissionRequests.filter(q=>q.from!==id);
     if (control.allowedIds?.has(id)) { control.allowedIds.delete(id); if (control.active===id) control.active=null; control.queue=control.queue.filter(q=>q.from!==id); }
     else { control.queue=control.queue.filter(q=>q.from!==id); if(control.active===id) control.active=null; renderControlPanel(); }
