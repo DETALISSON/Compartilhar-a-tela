@@ -725,6 +725,7 @@
     if (!packet || typeof packet !== 'object' || typeof packet.t !== 'string') return false;
     if (packet.t === 'chat') return typeof packet.text === 'string' && packet.text.length <= 3000 && (!packet.messageId || (typeof packet.messageId === 'string' && packet.messageId.length <= 80));
     if (packet.t === 'control-enable' || packet.t === 'control-disable' || packet.t === 'control-revoke') return true;
+    if (packet.t === 'control-state') return typeof packet.ownerId === 'string' && validPeerId(packet.ownerId) && Array.isArray(packet.allowedIds) && packet.allowedIds.length <= 16 && packet.allowedIds.every(validPeerId) && typeof packet.enabled === 'boolean' && (packet.active == null || validPeerId(packet.active));
     if (packet.t === 'control-allow') return Array.isArray(packet.allowedIds) && packet.allowedIds.length <= 16 && packet.allowedIds.every(validPeerId);
     if (packet.t === 'control-request' || packet.t === 'control-approve' || packet.t === 'control-deny') return typeof packet.target === 'string' && validPeerId(packet.target) && (!packet.requestId || (typeof packet.requestId === 'string' && packet.requestId.length <= 80));
     if (packet.t === 'file-meta') {
@@ -1122,6 +1123,12 @@
       hubConns.forEach(c => { try { c.send({ t: 'joined', id: conn.peer, name, avatar }); } catch {} });
       hubConns.set(conn.peer, conn);
       addParticipant(conn.peer, name, avatar, true);
+      // Sincroniza permissões já existentes com quem entrou depois ou
+      // atualizou a página. A lista é enviada pelo host da sala, não pelo
+      // participante remoto, para que o cliente possa validar a origem.
+      if (control.ownerId) {
+        try { conn.send({ t:'control-state', from:me.id, ownerId:control.ownerId, enabled:!!control.enabled, allowedIds:[...control.allowedIds].slice(0,16), active:control.active || null, queue:control.queue.slice(0,16).map(q=>({from:q.from,requestId:String(q.requestId||'').slice(0,80)})) }); } catch {}
+      }
     });
     conn.on('data', m => {
       conn.lastSeen = Date.now();
@@ -1470,6 +1477,19 @@
   }
   function handleControlPacket(m) {
     if (!m || typeof m.from !== 'string') return;
+    // O anfitrião da sala envia um retrato do estado atual para quem acabou
+    // de entrar ou recarregou a página. Sem isso, o participante novo perde
+    // as permissões que foram configuradas antes da conexão dele.
+    if (m.t === 'control-state') {
+      if (isHost || m.from !== peerIdOf(roomId) || m.ownerId === me.id) return;
+      control.ownerId = m.ownerId;
+      control.allowedIds = new Set(m.allowedIds.filter(id => validPeerId(id) && participants.has(id)).slice(0,16));
+      control.enabled = !!m.enabled && control.allowedIds.size > 0;
+      control.active = m.active && control.allowedIds.has(m.active) ? m.active : null;
+      control.queue = Array.isArray(m.queue) ? m.queue.filter(q => q && control.allowedIds.has(q.from) && typeof q.requestId === 'string').slice(0,16) : [];
+      renderControlPanel();
+      return;
+    }
     if (m.t === 'control-allow') {
       if (m.from !== control.ownerId || !Array.isArray(m.allowedIds)) return;
       control.allowedIds = new Set(m.allowedIds.filter(id=>validPeerId(id) && participants.has(id)).slice(0,16));
