@@ -572,6 +572,42 @@
     #gamepadConnect{width:100%;padding:10px;border:0;border-radius:9px;background:linear-gradient(135deg,#7667ff,#5143d8);color:white;font-weight:700;cursor:pointer}
     #gamepadConnect:disabled{opacity:.65;cursor:default}#privateControlView,#gamepadCapturePanel{overscroll-behavior:contain}
     @media(max-width:600px){#gamepadCapturePanel{align-self:stretch;width:100%;max-height:26vh}}
+
+
+  /* 1.5.2 — sala mobile em coluna: painel lateral vira gaveta, nunca ocupa a tela por padrão. */
+  @media (max-width: 768px) {
+    #app { width:100%; height:100dvh; min-height:100dvh; overflow:hidden; }
+    #app > .body { display:block !important; position:relative; min-height:0; height:calc(100dvh - 58px - 72px - env(safe-area-inset-bottom)); overflow:hidden; }
+    #app .stage { display:block; width:100%; height:100%; min-width:0; padding:10px 10px calc(82px + env(safe-area-inset-bottom)); overflow-y:auto; }
+    #app .side { display:none !important; position:absolute; inset:0 0 0 auto; z-index:40; width:min(100%,430px) !important; min-width:0 !important; height:100%; max-height:100%; border-left:1px solid var(--border); border-radius:16px 0 0 16px; box-shadow:-18px 0 45px rgba(0,0,0,.48); }
+    #app .side.open { display:flex !important; }
+    #app .side-tabs { flex:0 0 auto; }
+    #app .side-panel { min-height:0; }
+    #app #chatPanel { display:flex; }
+    #app #chatPanel.hidden, #app .side-panel.hidden { display:none !important; }
+    #app .grid { display:grid; grid-template-columns:minmax(0,1fr); width:100%; }
+    #app .tile { width:100%; min-width:0; }
+    #app .tile video { width:100%; max-height:calc(100dvh - 220px); aspect-ratio:16/9; object-fit:contain; }
+    #app .dock { z-index:45; }
+  }
+
+  /* Tela cheia limpa: somente o vídeo; os controles reaparecem ao apontar/tocar no canto superior esquerdo. */
+  #privateControlView:fullscreen { padding:0 !important; gap:0 !important; background:#000 !important; }
+  #privateControlView:fullscreen #privateControlViewport { position:absolute; inset:0; width:100%; height:100%; min-height:0; border:0; border-radius:0; background:#000; }
+  #privateControlView:fullscreen #privateControlVideo { width:100%; height:100%; max-width:100%; max-height:100%; object-fit:contain; }
+  #privateControlView:fullscreen .private-control-head { position:absolute; z-index:5; top:12px; left:12px; right:12px; min-height:0; padding:9px 12px; border:1px solid rgba(255,255,255,.14); border-radius:13px; background:rgba(8,11,18,.88); backdrop-filter:blur(14px); opacity:0; visibility:hidden; transform:translateY(-8px); transition:opacity .16s ease,transform .16s ease,visibility .16s; pointer-events:none; }
+  #privateControlView:fullscreen.ui-revealed .private-control-head { opacity:1; visibility:visible; transform:none; pointer-events:auto; }
+  #privateControlView:fullscreen .private-control-head strong,
+  #privateControlView:fullscreen #privateControlStatus,
+  #privateControlView:fullscreen .private-control-foot,
+  #privateControlView:fullscreen #gamepadCapturePanel { display:none !important; }
+  #privateControlView:fullscreen #privateControlFullscreen { display:inline-flex; pointer-events:auto; }
+  #privateControlView:fullscreen #privateControlExit { display:none; }
+  @media (max-width:600px) {
+    #privateControlView:fullscreen .private-control-head { top:calc(8px + env(safe-area-inset-top)); left:8px; right:8px; }
+    #privateControlView:fullscreen #privateControlFullscreen { min-height:42px; }
+  }
+
 </style>
 </head>
 <body>
@@ -1726,8 +1762,29 @@
       privateControlStatus('Não foi possível ativar a tela cheia. Use o menu do navegador; a captura do controle continua ativa.');
     }
   });
+  let fullscreenUiTimer = null;
+  const privateView = $('privateControlView');
+  function revealPrivateFullscreenUi() {
+    if (!privateView || document.fullscreenElement !== privateView) return;
+    privateView.classList.add('ui-revealed');
+    clearTimeout(fullscreenUiTimer);
+    fullscreenUiTimer = setTimeout(() => privateView.classList.remove('ui-revealed'), 2800);
+  }
+  privateView?.addEventListener('pointermove', event => {
+    const nearTopLeft = event.clientX <= 190 && event.clientY <= 125;
+    if (nearTopLeft) revealPrivateFullscreenUi();
+  });
+  privateView?.addEventListener('pointerdown', event => {
+    if (document.fullscreenElement === privateView && event.clientX <= 150 && event.clientY <= 95) {
+      revealPrivateFullscreenUi();
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }, true);
   document.addEventListener('fullscreenchange', () => {
-    if (fullscreenButton) fullscreenButton.textContent = document.fullscreenElement ? '⤢ Sair da tela cheia' : '⛶ Tela cheia';
+    const active = document.fullscreenElement === privateView;
+    if (fullscreenButton) fullscreenButton.textContent = active ? '⤢ Minimizar' : '⛶ Tela cheia';
+    if (!active) { privateView?.classList.remove('ui-revealed'); clearTimeout(fullscreenUiTimer); }
   });
 
   $('privateControlExit').onclick = () => {
