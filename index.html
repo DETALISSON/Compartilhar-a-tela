@@ -511,6 +511,15 @@
   .field input[type=color] { width:100%; height:42px; padding:4px; }
   @media(max-width:768px){ .side { width:min(360px,92vw); } }
 
+
+    #privateControlView{position:fixed;inset:0;z-index:1200;background:#080b12;display:flex;flex-direction:column;color:#eef2ff;padding:14px;gap:10px}
+    #privateControlView.hidden{display:none}
+    .private-control-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+    .private-control-head strong{font-size:15px}
+    #privateControlStatus{font-size:12px;color:#aab4c8;flex:1}
+    #privateControlViewport{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#020308;border:1px solid rgba(255,255,255,.12);border-radius:12px;overflow:hidden}
+    #privateControlVideo{display:block;max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;outline:none;cursor:crosshair}
+    .private-control-foot{font-size:12px;color:#9ba8bf;text-align:center}
 </style>
 </head>
 <body>
@@ -632,7 +641,7 @@
         <p class="mut" id="controlStatus">O controle remoto está desativado.</p>
         <div id="controlOwnerActions"><p class="mut">Escolha quem poderá pedir acesso. Ninguém fica autorizado automaticamente.</p><div id="controlAllowedList" style="display:grid;gap:8px;margin:10px 0"></div><button class="full-btn" id="enableControlRequests">Salvar pessoas e ativar solicitações</button><button class="sec full-btn hidden" id="disableControlRequests" style="margin-top:8px">Desativar solicitações</button><div id="controlQueue" style="margin-top:12px"></div><button class="danger full-btn hidden" id="revokeControl" style="margin-top:8px">Encerrar controle atual</button></div>
         <div id="controlGuestActions" class="hidden"><p class="mut">Peça autorização ao dono do computador para entrar na fila de controle.</p><button class="full-btn" id="requestControl">Solicitar controle</button><p class="mut" id="myControlStatus"></p></div>
-        <p class="mut" style="margin-top:14px;font-size:11px">Nesta etapa, o TelaNexo gerencia pedidos, aprovação e revogação. A entrada real de mouse/teclado será conectada na próxima etapa.</p>
+        <p class="mut" style="margin-top:14px;font-size:11px">A sessão usa vídeo privado separado da transmissão da sala. O dono pode retomar o computador a qualquer momento; comandos remotos só voltam após 3 segundos sem atividade local.</p>
       </section>
     </aside>
   </div>
@@ -644,6 +653,12 @@
     <button class="sec" id="leaveBtn" title="Sair da sala">🚪 Sair</button>
   </div>
 </div>
+
+<section id="privateControlView" class="hidden" aria-label="Controle remoto privado">
+  <div class="private-control-head"><strong>🖱️ Controle remoto privado</strong><span id="privateControlStatus">Conectando ao computador…</span><button id="privateControlExit" class="danger">Encerrar controle</button></div>
+  <div id="privateControlViewport"><video id="privateControlVideo" autoplay playsinline tabindex="0"></video></div>
+  <div class="private-control-foot">Clique na tela para enviar comandos. Use o teclado enquanto a visualização estiver selecionada. A atividade local do dono tem prioridade.</div>
+</section>
 
 <!-- Ajustes -->
 <div id="settings" class="modal hidden">
@@ -727,7 +742,7 @@
     if (packet.t === 'control-enable' || packet.t === 'control-disable' || packet.t === 'control-revoke') return true;
     if (packet.t === 'control-state') return typeof packet.ownerId === 'string' && validPeerId(packet.ownerId) && Array.isArray(packet.allowedIds) && packet.allowedIds.length <= 16 && packet.allowedIds.every(validPeerId) && typeof packet.enabled === 'boolean' && (packet.active == null || validPeerId(packet.active));
     if (packet.t === 'control-allow') return Array.isArray(packet.allowedIds) && packet.allowedIds.length <= 16 && packet.allowedIds.every(validPeerId);
-    if (packet.t === 'control-request' || packet.t === 'control-approve' || packet.t === 'control-deny') return typeof packet.target === 'string' && validPeerId(packet.target) && (!packet.requestId || (typeof packet.requestId === 'string' && packet.requestId.length <= 80));
+    if (packet.t === 'control-request' || packet.t === 'control-approve' || packet.t === 'control-deny' || packet.t === 'control-cancel') return typeof packet.target === 'string' && validPeerId(packet.target) && (!packet.requestId || (typeof packet.requestId === 'string' && packet.requestId.length <= 80));
     if (packet.t === 'file-meta') {
       const size = Number(packet.fileSize), chunks = Number(packet.totalChunks);
       const idOk = typeof packet.fileId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(packet.fileId);
@@ -993,6 +1008,8 @@
   // participants: Map<id, { name, avatar }>
   const participants = new Map();
   const control = { ownerId:null, enabled:false, allowedIds:new Set(), queue:[], active:null, requestId:null };
+  const privateControl = { token:null, controllerId:null, conn:null, call:null, stream:null, startingFor:null, role:null, localActivityOff:null, popup:null, popupClosing:false, pendingCall:null };
+  let privateMoveAt = 0;
   const hubConns = new Map();
   const peerConns = new Map();
   const outCalls = new Map();
@@ -1031,7 +1048,8 @@
     peer.on('disconnected', () => { try { peer.reconnect(); } catch {} });
     peer.on('call', onIncomingCall);
     peer.on('connection', conn => {
-      if (isHost) handleHostIncomingConn(conn);
+      if (conn.metadata && conn.metadata.purpose === 'private-control') setupControllerControlConn(conn);
+      else if (isHost) handleHostIncomingConn(conn);
       else setupDirectDataConn(conn);
     });
 
@@ -1250,7 +1268,7 @@
           peer = new Peer(peerOpts);
           peer.on('open', id => { me.id = id; joinHub(); });
           peer.on('call', onIncomingCall);
-          peer.on('connection', setupDirectDataConn);
+          peer.on('connection', conn => { if (conn.metadata && conn.metadata.purpose === 'private-control') setupControllerControlConn(conn); else setupDirectDataConn(conn); });
         }
       });
 
@@ -1265,9 +1283,189 @@
       });
 
       peer.on('call', onIncomingCall);
-      peer.on('connection', handleHostIncomingConn);
+      peer.on('connection', conn => { if (conn.metadata && conn.metadata.purpose === 'private-control') setupControllerControlConn(conn); else handleHostIncomingConn(conn); });
     }, 400 + Math.random() * 1200);
   }
+
+  function openPrivateControlTab() {
+    if (privateControl.popup && !privateControl.popup.closed) { privateControl.popup.focus(); return true; }
+    let popup = null;
+    try { popup = window.open('about:blank', '_blank'); } catch {}
+    if (!popup) { toast('O navegador bloqueou a nova aba. Permita pop-ups para o TelaNexo e tente novamente.', true); return false; }
+    privateControl.popup = popup;
+    privateControl.popupClosing = false;
+    const doc = popup.document;
+    doc.open();
+    doc.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TelaNexo · Controle remoto</title><style>
+      *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080b12;color:#eef2ff;font:14px Segoe UI,Arial,sans-serif}body{display:flex;flex-direction:column;padding:12px;gap:10px}.head{display:flex;align-items:center;gap:12px;min-height:38px}.head strong{font-size:15px}.status{color:#aab4c8;font-size:12px;flex:1}.stop{background:#a83243;color:white;border:0;border-radius:8px;padding:9px 13px;font-weight:600;cursor:pointer}.screen{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#020308;border:1px solid #293247;border-radius:12px;overflow:hidden}video{display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;outline:0;cursor:crosshair}.foot{text-align:center;color:#9ba8bf;font-size:12px}
+      </style></head><body><header class="head"><strong>🖱️ TelaNexo · Controle remoto</strong><span class="status" id="status">Aguardando autorização…</span><button class="stop" id="stop">Encerrar controle</button></header><main class="screen"><video id="video" autoplay playsinline tabindex="0"></video></main><footer class="foot">Clique na tela para controlar. O dono do computador pode retomar o controle a qualquer momento.</footer></body></html>`);
+    doc.close();
+    const status = doc.getElementById('status');
+    const video = doc.getElementById('video');
+    privateControl.popupStatus = value => { if (status && !popup.closed) status.textContent = value; };
+    privateControl.popupVideo = video;
+    const requestStop = () => {
+      if (privateControl.conn?.open) { try { privateControl.conn.send({t:'control-stop'}); } catch {} }
+      stopPrivateControl('');
+    };
+    doc.getElementById('stop').onclick = requestStop;
+    popup.onbeforeunload = () => {
+      if (!privateControl.popupClosing) {
+        privateControl.popupClosing = true;
+        if (control.requestId && control.ownerId) sendControlPacket({t:'control-cancel', target:control.ownerId, requestId:control.requestId});
+        if (privateControl.role === 'controller' && privateControl.conn?.open) { try { privateControl.conn.send({t:'control-stop'}); } catch {} }
+        if (control.active === me.id) sendControlPacket({t:'control-cancel', target:control.ownerId, requestId:''});
+        setTimeout(() => stopPrivateControl(''), 0);
+      }
+    };
+    popup.focus();
+    return true;
+  }
+
+  function privateControlStatus(text) {
+    const el = $('privateControlStatus');
+    if (el) el.textContent = text;
+    if (privateControl.popupStatus && privateControl.popup && !privateControl.popup.closed) privateControl.popupStatus(text);
+  }
+
+  function stopPrivateControl(reason = 'Controle encerrado') {
+    const wasController = privateControl.role === 'controller';
+    if (privateControl.localActivityOff) { try { privateControl.localActivityOff(); } catch {} }
+    privateControl.localActivityOff = null;
+    if (privateControl.stream) { privateControl.stream.getTracks().forEach(track => { try { track.stop(); } catch {} }); }
+    if (privateControl.call) { try { privateControl.call.close(); } catch {} }
+    if (privateControl.pendingCall?.call) { try { privateControl.pendingCall.call.close(); } catch {} }
+    privateControl.pendingCall = null;
+    if (privateControl.conn) { try { privateControl.conn.close(); } catch {} }
+    if (privateControl.role === 'owner' && window.desktopControl?.cancelPrivateCapture) window.desktopControl.cancelPrivateCapture().catch(() => {});
+    if (privateControl.role === 'owner' && window.desktopControl?.stopSession) window.desktopControl.stopSession(privateControl.token).catch(() => {});
+    privateControl.token = null; privateControl.controllerId = null; privateControl.conn = null;
+    privateControl.call = null; privateControl.stream = null; privateControl.startingFor = null; privateControl.role = null;
+    const video = $('privateControlVideo');
+    if (video) { video.pause(); video.srcObject = null; }
+    $('privateControlView')?.classList.add('hidden');
+    if (privateControl.popup && !privateControl.popup.closed) { privateControl.popupClosing = true; try { privateControl.popup.close(); } catch {} }
+    privateControl.popup = null; privateControl.popupVideo = null; privateControl.popupStatus = null; privateControl.popupClosing = false;
+    if (reason && wasController) toast(reason, true);
+  }
+
+  async function startPrivateControl(controllerId) {
+    if (!window.desktopControl?.isDesktopApp || !validPeerId(controllerId) || control.ownerId !== me.id || control.active !== controllerId || privateControl.startingFor === controllerId) return;
+    stopPrivateControl('');
+    privateControl.startingFor = controllerId;
+    privateControl.role = 'owner';
+    privateControl.controllerId = controllerId;
+    privateControlStatus('Preparando sessão privada…');
+    try {
+      const session = await window.desktopControl.startSession(controllerId);
+      if (!session?.ok || control.active !== controllerId) throw new Error(session?.error || 'Não foi possível iniciar a proteção de entrada.');
+      privateControl.token = session.token;
+      const conn = peer.connect(controllerId, { metadata:{ purpose:'private-control', ownerId:me.id }, reliable:true, serialization:'json' });
+      privateControl.conn = conn;
+      setupOwnerControlConn(conn, controllerId);
+      const prepared = await window.desktopControl.preparePrivateCapture();
+      if (!prepared) throw new Error('Não foi possível preparar a captura privada.');
+      const captured = await navigator.mediaDevices.getDisplayMedia({ video:{ frameRate:{ ideal:30, max:30 } }, audio:false });
+      if (control.active !== controllerId) { captured.getTracks().forEach(t=>t.stop()); throw new Error('A autorização foi encerrada.'); }
+      privateControl.stream = captured;
+      const videoTrack = captured.getVideoTracks()[0];
+      if (videoTrack) videoTrack.onended = () => { sendControlPacket({t:'control-revoke'}); stopPrivateControl('A captura privada foi encerrada.'); };
+      const call = peer.call(controllerId, captured, { metadata:{ purpose:'private-control-video', ownerId:me.id } });
+      if (!call) throw new Error('Não foi possível abrir o vídeo privado.');
+      privateControl.call = call;
+      call.on('close', () => { if (privateControl.call === call) stopPrivateControl('A conexão privada foi encerrada.'); });
+      privateControlStatus('Sessão privada ativa. Sua atividade local sempre tem prioridade.');
+      conn.on('open', () => { try { conn.send({t:'control-ready', ownerId:me.id}); } catch {} });
+      const offLocal = window.desktopControl.onLocalActivity(() => {
+        if (privateControl.conn?.open) { try { privateControl.conn.send({t:'control-paused', reason:'O dono está usando o computador. O controle remoto será retomado após 3 segundos sem atividade local.'}); } catch {} }
+      });
+      const offResume = window.desktopControl.onInputResumed(() => {
+        if (privateControl.conn?.open) { try { privateControl.conn.send({t:'control-resumed', ownerId:me.id}); } catch {} }
+      });
+      privateControl.localActivityOff = () => { offLocal(); offResume(); };
+    } catch (error) {
+      try { await window.desktopControl?.cancelPrivateCapture?.(); } catch {}
+      stopPrivateControl('');
+      toast('Não foi possível iniciar o controle privado: ' + (error?.message || error), true);
+      if (control.active === controllerId) sendControlPacket({t:'control-revoke'});
+    }
+  }
+
+  function setupOwnerControlConn(conn, controllerId) {
+    conn.on('data', async message => {
+      if (!message || privateControl.role !== 'owner' || conn.peer !== controllerId || privateControl.controllerId !== conn.peer || control.ownerId !== me.id || control.active !== conn.peer) return;
+      if (message.t === 'control-input') {
+        const result = await window.desktopControl.sendInput(privateControl.token, controllerId, message.command);
+        if (!result?.ok && result?.reason === 'worker-not-ready') {
+          try { conn.send({t:'control-paused', reason:'Preparando o controle seguro do Windows…'}); } catch {}
+        }
+      } else if (message.t === 'control-stop') {
+        sendControlPacket({t:'control-revoke'});
+      }
+    });
+    conn.on('close', () => { if (privateControl.conn === conn && control.active === controllerId) sendControlPacket({t:'control-revoke'}); });
+    conn.on('error', () => { if (privateControl.conn === conn && control.active === controllerId) sendControlPacket({t:'control-revoke'}); });
+  }
+
+  function setupControllerControlConn(conn) {
+    const ownerId = conn.metadata && conn.metadata.ownerId;
+    if (!validPeerId(ownerId) || conn.peer !== ownerId || ownerId !== control.ownerId || !control.allowedIds.has(me.id)) { try { conn.close(); } catch {} return; }
+    privateControl.role = 'controller';
+    privateControl.controllerId = me.id;
+    privateControl.conn = conn;
+    conn.on('data', message => {
+      if (!message || message.ownerId && message.ownerId !== ownerId) return;
+      if (message.t === 'control-ready') privateControlStatus('Conectado. Aguardando vídeo privado…');
+      else if (message.t === 'control-paused') privateControlStatus(message.reason || 'Controle pausado pela atividade local.');
+      else if (message.t === 'control-resumed') privateControlStatus('Controle retomado. Aguardando comandos…');
+    });
+    conn.on('close', () => { if (privateControl.conn === conn) stopPrivateControl('Conexão com o computador encerrada.'); });
+    conn.on('error', () => { if (privateControl.conn === conn) stopPrivateControl('Falha na conexão privada.'); });
+  }
+
+  function sendPrivateInput(command) {
+    if (privateControl.role !== 'controller' || !privateControl.conn?.open || control.active !== me.id) return;
+    try { privateControl.conn.send({t:'control-input', command}); } catch {}
+  }
+
+  function attachPrivateVideo(call, mediaStream) {
+    if (call.peer !== control.ownerId || !control.allowedIds.has(me.id) || !call.metadata || call.metadata.purpose !== 'private-control-video' || call.metadata.ownerId !== control.ownerId) { try { call.close(); } catch {} return; }
+    if (control.active !== me.id) { privateControl.pendingCall = {call, mediaStream}; return; }
+    privateControl.role = 'controller'; privateControl.call = call; privateControl.stream = mediaStream;
+    if (!privateControl.popup || privateControl.popup.closed) {
+      if (!openPrivateControlTab()) { try { call.close(); } catch {} return; }
+    }
+    const video = privateControl.popupVideo || privateControl.popup.document.getElementById('video');
+    video.srcObject = mediaStream;
+    privateControlStatus('Vídeo privado conectado. Clique na tela para controlar.');
+    video.focus();
+    const mapPoint = event => {
+      const rect = video.getBoundingClientRect();
+      const vw = video.videoWidth || rect.width, vh = video.videoHeight || rect.height;
+      const scale = Math.min(rect.width / vw, rect.height / vh);
+      const dw = vw * scale, dh = vh * scale;
+      const left = rect.left + (rect.width - dw) / 2, top = rect.top + (rect.height - dh) / 2;
+      if (event.clientX < left || event.clientX > left + dw || event.clientY < top || event.clientY > top + dh) return null;
+      return {x:(event.clientX-left)/dw, y:(event.clientY-top)/dh};
+    };
+    video.onpointermove = event => {
+      const now = performance.now(); if (now - privateMoveAt < 24) return; privateMoveAt = now;
+      const point = mapPoint(event); if (point) sendPrivateInput({kind:'move',...point});
+    };
+    video.onpointerdown = event => { video.focus(); const button = event.button===2?'right':event.button===1?'middle':'left'; sendPrivateInput({kind:'down',button}); event.preventDefault(); };
+    video.onpointerup = event => { const button = event.button===2?'right':event.button===1?'middle':'left'; sendPrivateInput({kind:'up',button}); event.preventDefault(); };
+    video.oncontextmenu = event => event.preventDefault();
+    video.onwheel = event => { sendPrivateInput({kind:'wheel',delta:Math.max(-1200,Math.min(1200,Math.round(-event.deltaY)))}); event.preventDefault(); };
+    video.onkeydown = event => { const vk = event.keyCode || event.which; if (vk && ![91,92,46].includes(vk)) { sendPrivateInput({kind:'key',vk,up:false}); event.preventDefault(); } };
+    video.onkeyup = event => { const vk = event.keyCode || event.which; if (vk && ![91,92,46].includes(vk)) { sendPrivateInput({kind:'key',vk,up:true}); event.preventDefault(); } };
+    call.on('close', () => { if (privateControl.call === call) stopPrivateControl('Vídeo privado encerrado.'); });
+  }
+
+  $('privateControlExit').onclick = () => {
+    if (privateControl.role === 'controller' && privateControl.conn?.open) { try { privateControl.conn.send({t:'control-stop'}); } catch {} }
+    if (privateControl.role === 'owner') sendControlPacket({t:'control-revoke'});
+    else stopPrivateControl('');
+  };
 
   function setupDirectDataConn(conn) {
     peerConns.set(conn.peer, conn);
@@ -1498,7 +1696,7 @@
       control.allowedIds = new Set(m.allowedIds.filter(validPeerId).slice(0,16));
       control.enabled = control.allowedIds.size > 0;
       control.queue = control.queue.filter(q=>control.allowedIds.has(q.from));
-      if (control.active && !control.allowedIds.has(control.active)) control.active=null;
+      if (control.active && !control.allowedIds.has(control.active)) { control.active=null; if (control.ownerId === me.id || privateControl.role || privateControl.pendingCall) stopPrivateControl(''); }
       if (!control.allowedIds.size) { control.enabled=false; control.allowedIds.clear(); control.queue=[]; control.active=null; }
     } else if (m.t === 'control-enable') {
       if (control.ownerId && control.ownerId !== m.from) return;
@@ -1508,20 +1706,31 @@
       if (m.from !== control.ownerId) return;
       control.enabled=false; control.queue=[]; control.active=null;
       if (control.requestId) control.requestId=null;
+      if (control.ownerId === me.id || privateControl.role || privateControl.pendingCall) stopPrivateControl('');
     } else if (m.t === 'control-request') {
       if (m.target !== control.ownerId || !control.enabled || !control.allowedIds.has(m.from) || m.from === control.ownerId || control.active) return;
       if (!control.queue.some(q=>q.from===m.from)) control.queue.push({from:m.from,requestId:String(m.requestId||'').slice(0,80)});
     } else if (m.t === 'control-approve') {
       if (m.from !== control.ownerId || !control.enabled || !control.allowedIds.has(m.target) || !control.queue.some(q=>q.from===m.target && q.requestId===m.requestId)) return;
       control.queue=[]; control.active=m.target;
-      if (m.target === me.id) control.requestId=null;
+      if (m.target === me.id) {
+        control.requestId=null;
+        if (privateControl.pendingCall) { const pending=privateControl.pendingCall; privateControl.pendingCall=null; attachPrivateVideo(pending.call,pending.mediaStream); }
+      }
+      if (control.ownerId === me.id) startPrivateControl(m.target);
     } else if (m.t === 'control-deny') {
       if (m.from !== control.ownerId) return;
       control.queue=control.queue.filter(q=>q.from!==m.target);
-      if (m.target===me.id) control.requestId=null;
+      if (m.target===me.id) { control.requestId=null; privateControlStatus('Solicitação recusada pelo dono do computador.'); }
+    } else if (m.t === 'control-cancel') {
+      if (m.target !== control.ownerId || !control.allowedIds.has(m.from)) return;
+      control.queue=control.queue.filter(q=>q.from!==m.from);
+      if (m.from === me.id) control.requestId=null;
+      if (control.active === m.from) { control.active=null; if (control.ownerId === me.id || m.from === me.id || privateControl.role || privateControl.pendingCall) stopPrivateControl(''); }
     } else if (m.t === 'control-revoke') {
       if (m.from !== control.ownerId) return;
       control.active=null; control.queue=[]; control.requestId=null;
+      if (control.ownerId === me.id || privateControl.role || privateControl.pendingCall) stopPrivateControl('');
     }
     renderControlPanel();
   }
@@ -1530,8 +1739,10 @@
   $('revokeControl').onclick=()=>sendControlPacket({t:'control-revoke'});
   $('requestControl').onclick=()=>{
     if (!control.enabled || !control.ownerId || !control.allowedIds.has(me.id) || control.active || control.requestId) return;
+    if (!openPrivateControlTab()) return;
     control.requestId=crypto.randomUUID ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(16).slice(2)}`;
     sendControlPacket({t:'control-request',target:control.ownerId,requestId:control.requestId});
+    privateControlStatus('Solicitação enviada. Aguardando o dono do computador…');
     renderControlPanel();
   };
 
@@ -1590,8 +1801,9 @@
     const p = participants.get(id);
     if (!p) return;
     participants.delete(id);
+    if (control.ownerId === me.id && control.active === id) { sendControlPacket({t:'control-revoke'}); stopPrivateControl(''); }
+    if (control.ownerId === id) { if (privateControl.role || privateControl.pendingCall) stopPrivateControl(''); control.ownerId=null; control.enabled=false; control.queue=[]; control.active=null; control.requestId=null; renderControlPanel(); }
     if (control.allowedIds?.has(id)) { control.allowedIds.delete(id); if (control.active===id) control.active=null; control.queue=control.queue.filter(q=>q.from!==id); }
-    if (control.ownerId === id) { control.ownerId=null; control.enabled=false; control.queue=[]; control.active=null; control.requestId=null; renderControlPanel(); }
     else { control.queue=control.queue.filter(q=>q.from!==id); if(control.active===id) control.active=null; renderControlPanel(); }
     warned.delete(id);
     const c = outCalls.get(id);
@@ -1626,6 +1838,14 @@
 
   /* ---------- Receber Telas ---------- */
   function onIncomingCall(call) {
+    if (call.metadata && call.metadata.purpose === 'private-control-video') {
+      if (call.peer !== control.ownerId || call.metadata.ownerId !== control.ownerId || !control.allowedIds.has(me.id)) { try { call.close(); } catch {} return; }
+      call.answer();
+      call.on('stream', mediaStream => attachPrivateVideo(call, mediaStream));
+      call.on('close', () => { if (privateControl.call === call) stopPrivateControl('Vídeo privado encerrado.'); });
+      call.on('error', () => { if (privateControl.call === call) stopPrivateControl('Falha no vídeo privado.'); });
+      return;
+    }
     inCalls.set(call.peer, call);
     call.answer();
     call.on('stream', s => {
@@ -1917,6 +2137,7 @@
   $('stopShare').onclick = stopShare;
 
   const leave = () => {
+    try { stopPrivateControl(''); } catch {}
     try { if (hubConn && hubConn.open) hubConn.send({ t: 'bye' }); } catch {}
     try { peer && peer.destroy(); } catch {}
   };
