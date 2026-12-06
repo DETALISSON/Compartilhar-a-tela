@@ -1012,7 +1012,7 @@
   // Estado remoto selecionado (PC de outra pessoa) e estado local do meu PC são independentes.
   const control = { ownerId:null, enabled:false, allowedIds:new Set(), queue:[], permissionRequests:[], active:null, requestId:null, permissionRequestId:null, permissionTarget:null, permissionRequestTimer:null };
   const ownControl = { enabled:false, allowedIds:new Set(), queue:[], permissionRequests:[], active:null };
-  const privateControl = { token:null, controllerId:null, conn:null, call:null, stream:null, startingFor:null, role:null, localActivityOff:null, popup:null, popupClosing:false, pendingCall:null };
+  const privateControl = { token:null, controllerId:null, conn:null, call:null, stream:null, startingFor:null, role:null, localActivityOff:null, popup:null, popupClosing:false, pendingCall:null, gamepadStop:null, gamepadState:null, lastGamepadSnapshot:null };
   let privateMoveAt = 0;
   const hubConns = new Map();
   const peerConns = new Map();
@@ -1312,7 +1312,7 @@
     doc.open();
     doc.write(`<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TelaNexo · Controle remoto</title><style>
       *{box-sizing:border-box}html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#080b12;color:#eef2ff;font:14px Segoe UI,Arial,sans-serif}body{display:flex;flex-direction:column;padding:12px;gap:10px}.head{display:flex;align-items:center;gap:12px;min-height:38px}.head strong{font-size:15px}.status{color:#aab4c8;font-size:12px;flex:1}.stop{background:#a83243;color:white;border:0;border-radius:8px;padding:9px 13px;font-weight:600;cursor:pointer}.screen{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#020308;border:1px solid #293247;border-radius:12px;overflow:hidden}video{display:block;width:100%;height:100%;max-width:100%;max-height:100%;object-fit:contain;outline:0;cursor:crosshair}.foot{text-align:center;color:#9ba8bf;font-size:12px}
-      </style></head><body><header class="head"><strong>🖱️ TelaNexo · Controle remoto</strong><span class="status" id="status">Aguardando autorização…</span><button class="stop" id="stop">Encerrar controle</button></header><main class="screen"><video id="video" autoplay muted playsinline tabindex="0"></video></main><footer class="foot">Clique na tela para controlar. O dono do computador pode retomar o controle a qualquer momento.</footer></body></html>`);
+      </style></head><body><header class="head"><strong>🖱️ TelaNexo · Controle remoto</strong><span class="status" id="status">Aguardando autorização…</span><button class="stop" id="stop">Encerrar controle</button></header><main class="screen"><video id="video" autoplay muted playsinline tabindex="0"></video></main><footer class="foot"><span id="gamepadStatus">🎮 Procurando controle conectado…</span> · Clique na tela para mouse e teclado. O dono pode retomar o PC a qualquer momento.</footer></body></html>`);
     doc.close();
     const status = doc.getElementById('status');
     const video = doc.getElementById('video');
@@ -1348,6 +1348,11 @@
 
   function stopPrivateControl(reason = 'Controle encerrado') {
     const wasController = privateControl.role === 'controller';
+    if (privateControl.gamepadStop) { try { privateControl.gamepadStop(); } catch {} }
+    privateControl.gamepadStop = null;
+    if (wasController && privateControl.conn?.open) { try { privateControl.conn.send({t:'control-gamepad-state', state:{connected:false,index:-1,id:'',mapping:'',buttons:[],axes:[]}}); } catch {} }
+    privateControl.gamepadState = null;
+    privateControl.lastGamepadSnapshot = null;
     if (privateControl.localActivityOff) { try { privateControl.localActivityOff(); } catch {} }
     privateControl.localActivityOff = null;
     if (privateControl.stream) { privateControl.stream.getTracks().forEach(track => { try { track.stop(); } catch {} }); }
@@ -1412,7 +1417,19 @@
   function setupOwnerControlConn(conn, controllerId) {
     conn.on('data', async message => {
       if (!message || privateControl.role !== 'owner' || conn.peer !== controllerId || privateControl.controllerId !== conn.peer || ownControl.active !== conn.peer) return;
-      if (message.t === 'control-input') {
+      if (message.t === 'control-gamepad-state') {
+        const state = message.state;
+        if (!state || typeof state !== 'object' || typeof state.connected !== 'boolean' || !Number.isInteger(state.index) || state.index < -1 || state.index > 15 || typeof state.id !== 'string' || state.id.length > 100 || typeof state.mapping !== 'string' || state.mapping.length > 20 || !Array.isArray(state.buttons) || state.buttons.length > 32 || !state.buttons.every(v => Number.isFinite(v) && v >= 0 && v <= 1) || !Array.isArray(state.axes) || state.axes.length > 16 || !state.axes.every(v => Number.isFinite(v) && v >= -1 && v <= 1)) return;
+        privateControl.lastGamepadSnapshot = { connected:state.connected, index:state.index, id:state.id, mapping:state.mapping, buttons:state.buttons.slice(), axes:state.axes.slice(), receivedAt:Date.now() };
+        const signature = state.connected ? `${state.index}|${state.id}|${state.mapping}|${state.buttons.length}|${state.axes.length}` : 'disconnected';
+        if (privateControl.gamepadState !== signature) {
+          privateControl.gamepadState = signature;
+          const statusText = state.connected ? `🎮 Controle recebido: ${state.id || 'Gamepad'} · ${state.buttons.length} botões · ${state.axes.length} eixos. Captura e transmissão ativas; saída virtual ainda não instalada.` : '🎮 Controle desconectado. Aguardando outro controle…';
+          privateControlStatus(statusText);
+          try { conn.send({t:'control-gamepad-status', status:statusText}); } catch {}
+          toast(statusText, false);
+        }
+      } else if (message.t === 'control-input') {
         const result = await window.desktopControl.sendInput(privateControl.token, controllerId, message.command);
         if (!result?.ok && result?.reason === 'worker-not-ready') {
           try { conn.send({t:'control-paused', reason:'Preparando o controle seguro do Windows…'}); } catch {}
@@ -1436,7 +1453,12 @@
       if (message.t === 'control-ready') privateControlStatus('Conectado. Aguardando vídeo privado…');
       else if (message.t === 'control-paused') privateControlStatus(message.reason || 'Controle pausado pela atividade local.');
       else if (message.t === 'control-resumed') privateControlStatus('Controle retomado. Aguardando comandos…');
+      else if (message.t === 'control-gamepad-status' && typeof message.status === 'string') {
+        const text = message.status.slice(0, 220);
+        privateControlStatus(text);
+      }
     });
+    conn.on('open', () => { if (privateControl.conn === conn && privateControl.role === 'controller') startPrivateGamepadCapture(); });
     conn.on('close', () => { if (privateControl.conn === conn) stopPrivateControl('Conexão com o computador encerrada.'); });
     conn.on('error', () => { if (privateControl.conn === conn) stopPrivateControl('Falha na conexão privada.'); });
   }
@@ -1444,6 +1466,66 @@
   function sendPrivateInput(command) {
     if (privateControl.role !== 'controller' || !privateControl.conn?.open || control.active !== me.id) return;
     try { privateControl.conn.send({t:'control-input', command}); } catch {}
+  }
+
+  function startPrivateGamepadCapture() {
+    if (privateControl.gamepadStop || privateControl.role !== 'controller' || !privateControl.conn?.open) return;
+    const popup = privateControl.popup;
+    if (!popup || popup.closed) return;
+    const popupNav = popup.navigator;
+    const status = popup.document.getElementById('gamepadStatus');
+    if (!popupNav || typeof popupNav.getGamepads !== 'function') {
+      if (status) status.textContent = '🎮 Este navegador não oferece a API Gamepad.';
+      privateControlStatus('Este navegador não oferece suporte à captura de controles.');
+      return;
+    }
+    let raf = 0, lastSent = '', lastSentAt = 0, stopped = false, lastPadIndex = -1;
+    const sendState = state => {
+      if (!privateControl.conn?.open || privateControl.role !== 'controller' || control.active !== me.id) return;
+      try { privateControl.conn.send({t:'control-gamepad-state', state}); } catch {}
+    };
+    const poll = now => {
+      if (stopped || popup.closed || privateControl.role !== 'controller' || !privateControl.conn?.open || control.active !== me.id) return;
+      let pads = [];
+      try { pads = Array.from(popupNav.getGamepads() || []); } catch {}
+      const pad = pads.find(item => item && item.connected) || null;
+      if (!pad) {
+        if (lastPadIndex !== -1 || lastSent !== 'disconnected') {
+          lastPadIndex = -1; lastSent = 'disconnected'; lastSentAt = now;
+          sendState({connected:false,index:-1,id:'',mapping:'',buttons:[],axes:[]});
+        }
+        if (status) status.textContent = '🎮 Nenhum controle detectado. Conecte um controle e pressione algum botão.';
+      } else {
+        const state = {
+          connected:true,
+          index:Math.max(0,Math.min(15,Number.isInteger(pad.index)?pad.index:0)),
+          id:String(pad.id || 'Gamepad').slice(0,100),
+          mapping:String(pad.mapping || '').slice(0,20),
+          buttons:Array.from(pad.buttons || []).slice(0,32).map(button => Math.max(0,Math.min(1,Number(button?.value ?? (button?.pressed ? 1 : 0)) || 0))),
+          axes:Array.from(pad.axes || []).slice(0,16).map(axis => Math.max(-1,Math.min(1,Number(axis) || 0)))
+        };
+        const signature = JSON.stringify(state);
+        if (signature !== lastSent && now - lastSentAt >= 30 || now - lastSentAt >= 1000) {
+          lastSent = signature; lastSentAt = now; lastPadIndex = state.index; sendState(state);
+        }
+        if (status) status.textContent = `🎮 Detectado: ${state.id} · ${state.buttons.length} botões · ${state.axes.length} eixos · enviando`;
+      }
+      raf = popup.requestAnimationFrame(poll);
+    };
+    const onConnected = () => { try { popupNav.getGamepads(); } catch {} };
+    popup.addEventListener('gamepadconnected', onConnected);
+    popup.addEventListener('gamepaddisconnected', onConnected);
+    const onWake = () => { try { popupNav.getGamepads(); } catch {} };
+    popup.document.addEventListener('pointerdown', onWake, {passive:true});
+    privateControl.gamepadStop = () => {
+      if (stopped) return; stopped = true;
+      try { if (raf) popup.cancelAnimationFrame(raf); } catch {}
+      try { popup.removeEventListener('gamepadconnected', onConnected); popup.removeEventListener('gamepaddisconnected', onConnected); popup.document.removeEventListener('pointerdown', onWake); } catch {}
+      sendState({connected:false,index:-1,id:'',mapping:'',buttons:[],axes:[]});
+      if (status && !popup.closed) status.textContent = '🎮 Captura do controle encerrada.';
+    };
+    if (status) status.textContent = '🎮 Procurando controle conectado…';
+    raf = popup.requestAnimationFrame(poll);
   }
 
   function attachPrivateVideo(call, mediaStream) {
@@ -1480,6 +1562,7 @@
     if (video.readyState >= 1) describePrivateStream();
     privateControlStatus('Recebendo vídeo privado…');
     video.focus();
+    startPrivateGamepadCapture();
     const mapPoint = event => {
       const rect = video.getBoundingClientRect();
       const vw = video.videoWidth || rect.width, vh = video.videoHeight || rect.height;
