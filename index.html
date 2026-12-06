@@ -474,7 +474,7 @@
   .side { width:320px; min-width:280px; display:flex; flex-direction:column; overflow:hidden; }
   .side-tabs { display:flex; gap:6px; padding:12px 12px 0; }
   .side-tabs button.active { background:rgba(99,102,241,.22); border-color:rgba(129,120,255,.4); }
-  .side-tabs button { flex:1; padding:9px 10px; font-size:13px; }
+  .side-tabs button { flex:1; padding:9px 7px; font-size:12px; }
   .side-panel { min-height:0; overflow:auto; flex:1; padding:12px; }
   #chatPanel { display:flex; flex-direction:column; padding:0; overflow:hidden; }
   .chat-head { padding:12px 14px; color:var(--mut); font-size:12px; border-bottom:1px solid var(--border); }
@@ -610,7 +610,7 @@
       <div class="grid" id="grid"></div>
     </main>
     <aside class="side" id="side">
-      <div class="side-tabs"><button class="sec" id="tabPeople">👥 Pessoas</button><button class="sec" id="tabChat">💬 Chat <span id="chatUnread" class="hidden">•</span></button></div>
+      <div class="side-tabs"><button class="sec active" id="tabPeople">👥 Pessoas</button><button class="sec" id="tabChat">💬 Chat <span id="chatUnread" class="hidden">•</span></button><button class="sec" id="tabControl">🖱️ Controle</button></div>
       <section class="side-panel" id="peoplePanel"><h3 id="sideTitle">Na call · 1</h3><div id="peopleList"></div></section>
       <section class="side-panel hidden" id="chatPanel">
         <div class="chat-head">Mensagens da sala · envio direto entre participantes</div>
@@ -626,6 +626,13 @@
           </div>
           <div class="chat-progress hidden" id="chatProgress"><i id="chatProgressBar"></i></div>
         </div>
+      </section>
+      <section class="side-panel hidden" id="controlPanel">
+        <h3>Passar o controle</h3>
+        <p class="mut" id="controlStatus">O controle remoto está desativado.</p>
+        <div id="controlOwnerActions"><p class="mut">Escolha quem poderá pedir acesso. Ninguém fica autorizado automaticamente.</p><div id="controlAllowedList" style="display:grid;gap:8px;margin:10px 0"></div><button class="full-btn" id="enableControlRequests">Salvar pessoas e ativar solicitações</button><button class="sec full-btn hidden" id="disableControlRequests" style="margin-top:8px">Desativar solicitações</button><div id="controlQueue" style="margin-top:12px"></div><button class="danger full-btn hidden" id="revokeControl" style="margin-top:8px">Encerrar controle atual</button></div>
+        <div id="controlGuestActions" class="hidden"><p class="mut">Peça autorização ao dono do computador para entrar na fila de controle.</p><button class="full-btn" id="requestControl">Solicitar controle</button><p class="mut" id="myControlStatus"></p></div>
+        <p class="mut" style="margin-top:14px;font-size:11px">Nesta etapa, o TelaNexo gerencia pedidos, aprovação e revogação. A entrada real de mouse/teclado será conectada na próxima etapa.</p>
       </section>
     </aside>
   </div>
@@ -717,6 +724,9 @@
   function validRoomPacket(packet) {
     if (!packet || typeof packet !== 'object' || typeof packet.t !== 'string') return false;
     if (packet.t === 'chat') return typeof packet.text === 'string' && packet.text.length <= 3000 && (!packet.messageId || (typeof packet.messageId === 'string' && packet.messageId.length <= 80));
+    if (packet.t === 'control-enable' || packet.t === 'control-disable' || packet.t === 'control-revoke') return true;
+    if (packet.t === 'control-allow') return Array.isArray(packet.allowedIds) && packet.allowedIds.length <= 16 && packet.allowedIds.every(validPeerId);
+    if (packet.t === 'control-request' || packet.t === 'control-approve' || packet.t === 'control-deny') return typeof packet.target === 'string' && validPeerId(packet.target) && (!packet.requestId || (typeof packet.requestId === 'string' && packet.requestId.length <= 80));
     if (packet.t === 'file-meta') {
       const size = Number(packet.fileSize), chunks = Number(packet.totalChunks);
       const idOk = typeof packet.fileId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(packet.fileId);
@@ -859,15 +869,17 @@
   $('settings').onclick = e => { if (e.target === $('settings')) closeSettings(); };
   $('togglePeople').onclick = () => $('side').classList.toggle('open');
   function showSideTab(tab) {
-    const chat = tab === 'chat';
-    $('peoplePanel').classList.toggle('hidden', chat);
-    $('chatPanel').classList.toggle('hidden', !chat);
-    $('tabPeople').classList.toggle('active', !chat);
-    $('tabChat').classList.toggle('active', chat);
-    if (chat) $('chatUnread').classList.add('hidden');
+    $('peoplePanel').classList.toggle('hidden', tab !== 'people');
+    $('chatPanel').classList.toggle('hidden', tab !== 'chat');
+    $('controlPanel').classList.toggle('hidden', tab !== 'control');
+    $('tabPeople').classList.toggle('active', tab === 'people');
+    $('tabChat').classList.toggle('active', tab === 'chat');
+    $('tabControl').classList.toggle('active', tab === 'control');
+    if (tab === 'chat') $('chatUnread').classList.add('hidden');
   }
   $('tabPeople').onclick = () => showSideTab('people');
   $('tabChat').onclick = () => showSideTab('chat');
+  $('tabControl').onclick = () => showSideTab('control');
   $('accentColor').value = localStorage.getItem('salaAccent') || '#7467f0';
   function applyAccent(value) { document.documentElement.style.setProperty('--acc', value); document.documentElement.style.setProperty('--border-focus', value); localStorage.setItem('salaAccent', value); }
   applyAccent($('accentColor').value);
@@ -979,6 +991,7 @@
   const me = { id: null, name: '', avatar: null };
   // participants: Map<id, { name, avatar }>
   const participants = new Map();
+  const control = { ownerId:null, enabled:false, allowedIds:new Set(), queue:[], active:null, requestId:null };
   const hubConns = new Map();
   const peerConns = new Map();
   const outCalls = new Map();
@@ -1067,6 +1080,7 @@
         joinHub();
       }
       renderPeople();
+      renderControlPanel();
     });
   }
 
@@ -1124,6 +1138,11 @@
       } else if (m.t === 'stop_share') {
         removeTile(conn.peer);
         hubConns.forEach(c => { if (c.peer !== conn.peer) try { c.send({ t: 'stop_share', id: conn.peer }); } catch {} });
+      } else if (m.t.startsWith('control-')) {
+        if (!validRoomPacket(m)) return;
+        const packet = { ...m, from: conn.peer };
+        handleRoomPacket(packet);
+        hubConns.forEach(c => { if (c.open) try { c.send(packet); } catch {} });
       } else if (m.t === 'chat' || m.t === 'file-meta' || m.t === 'file-chunk' || m.t === 'file-end') {
         if (!validRoomPacket(m)) return;
         const packet = { ...m, from: conn.peer, senderName: (participants.get(conn.peer) || {}).name || 'Participante' };
@@ -1187,6 +1206,9 @@
         removeParticipant(m.id, true);
       } else if (m.t === 'stop_share') {
         removeTile(m.id);
+      } else if (m.t.startsWith('control-')) {
+        if (!validRoomPacket(m)) return;
+        handleRoomPacket(m);
       } else if (m.t === 'chat' || m.t === 'file-meta' || m.t === 'file-chunk' || m.t === 'file-end') {
         handleRoomPacket(m);
       }
@@ -1371,6 +1393,7 @@
   }
   function handleRoomPacket(m) {
     if (!validRoomPacket(m)) return;
+    if (m.t.startsWith('control-')) { handleControlPacket(m); return; }
     if (m.t === 'chat') {
       addChatMessage({ ...m, senderName: cleanDisplayName(m.senderName) });
       return;
@@ -1399,6 +1422,96 @@
       }
     }
   }
+  /* ---------- Passar o controle: permissões, fila e aprovação ---------- */
+  function sendControlPacket(packet) {
+    const payload = { ...packet, from:me.id, at:Date.now() };
+    if (isHost) {
+      handleControlPacket(payload);
+      hubConns.forEach(c => { if (c.open) try { c.send(payload); } catch {} });
+    } else if (hubConn?.open) hubConn.send(payload);
+    else toast('A conexão da sala caiu. Tente novamente.', true);
+  }
+  function controlName(id) { return id === me.id ? me.name : (participants.get(id)?.name || 'Participante'); }
+  function renderControlPanel() {
+    const isOwner = control.ownerId === me.id;
+    const canClaimOwner = !control.ownerId && !!window.desktopControl?.isDesktopApp;
+    $('controlOwnerActions').classList.toggle('hidden', !isOwner && !canClaimOwner);
+    $('controlGuestActions').classList.toggle('hidden', isOwner || canClaimOwner);
+    if (!control.ownerId && !window.desktopControl?.isDesktopApp) $('controlGuestActions').classList.remove('hidden');
+    $('enableControlRequests').classList.toggle('hidden', control.enabled);
+    $('controlAllowedList').replaceChildren();
+    if (isOwner || canClaimOwner) {
+      if (!participants.size) { const empty=document.createElement('p'); empty.className='mut'; empty.textContent='Aguardando outros participantes entrarem na sala.'; $('controlAllowedList').append(empty); }
+      participants.forEach((p,id)=>{
+        const label=document.createElement('label'); label.style.cssText='display:flex;align-items:center;gap:9px;padding:9px 10px;border:1px solid var(--border,rgba(255,255,255,.12));border-radius:10px;cursor:pointer';
+        const check=document.createElement('input'); check.type='checkbox'; check.value=id; check.checked=control.allowedIds.has(id); check.disabled=control.enabled; check.style.cssText='width:16px;height:16px;accent-color:#7774ff';
+        const name=document.createElement('span'); name.textContent=p.name; name.style.cssText='font-size:13px'; label.append(check,name); $('controlAllowedList').append(label);
+      });
+    }
+    $('disableControlRequests').classList.toggle('hidden', !control.enabled);
+    $('revokeControl').classList.toggle('hidden', !control.active);
+    $('controlStatus').textContent = !control.ownerId ? (window.desktopControl?.isDesktopApp ? 'Ninguém configurou o controle ainda. Selecione quem poderá solicitar.' : 'Aguardando o dono do computador abrir o TelaNexo para Windows e configurar as permissões.') : (isOwner ? (control.enabled ? `Aceitando solicitações de ${control.allowedIds.size} participante(s).` : 'Você é o dono do computador. Solicitações desativadas.') : (control.allowedIds.has(me.id) ? `Dono do computador: ${controlName(control.ownerId)} · você pode solicitar controle.` : `Dono do computador: ${controlName(control.ownerId)} · você não está autorizado a solicitar controle.`));
+    $('controlQueue').replaceChildren();
+    if (isOwner) {
+      if (!control.queue.length) { const empty=document.createElement('p'); empty.className='mut'; empty.textContent='Nenhuma solicitação aguardando.'; $('controlQueue').append(empty); }
+      control.queue.forEach(item => {
+        const line=document.createElement('div'); line.className='person'; line.style.flexWrap='wrap';
+        const name=document.createElement('strong'); name.textContent=controlName(item.from);
+        const approve=document.createElement('button'); approve.className='sec'; approve.textContent='Aprovar'; approve.onclick=()=>sendControlPacket({t:'control-approve',target:item.from,requestId:item.requestId});
+        const deny=document.createElement('button'); deny.className='sec'; deny.textContent='Recusar'; deny.onclick=()=>sendControlPacket({t:'control-deny',target:item.from,requestId:item.requestId});
+        line.append(name,approve,deny); $('controlQueue').append(line);
+      });
+      if (control.active) { const active=document.createElement('p'); active.textContent=`Controlador atual: ${controlName(control.active)}`; $('controlQueue').prepend(active); }
+    } else {
+      $('requestControl').disabled = !control.enabled || !control.allowedIds.has(me.id) || !!control.active || control.requestId !== null;
+      $('requestControl').textContent = control.requestId ? 'Solicitação enviada' : (control.active ? 'Controle em uso' : (control.enabled && control.allowedIds.has(me.id) ? 'Solicitar controle' : 'Você não foi autorizado'));
+      $('myControlStatus').textContent = control.active === me.id ? 'Você recebeu autorização para controlar.' : (control.requestId ? 'Aguardando aprovação do dono do computador.' : '');
+    }
+  }
+  function handleControlPacket(m) {
+    if (!m || typeof m.from !== 'string') return;
+    if (m.t === 'control-allow') {
+      if (m.from !== control.ownerId || !Array.isArray(m.allowedIds)) return;
+      control.allowedIds = new Set(m.allowedIds.filter(id=>validPeerId(id) && participants.has(id)).slice(0,16));
+      control.enabled = control.allowedIds.size > 0;
+      control.queue = control.queue.filter(q=>control.allowedIds.has(q.from));
+      if (control.active && !control.allowedIds.has(control.active)) control.active=null;
+      if (!control.allowedIds.size) { control.enabled=false; control.allowedIds.clear(); control.queue=[]; control.active=null; }
+    } else if (m.t === 'control-enable') {
+      if (control.ownerId && control.ownerId !== m.from) return;
+      if (!control.ownerId) control.ownerId=m.from;
+      control.enabled=control.allowedIds.size > 0; control.queue=[]; control.active=null;
+    } else if (m.t === 'control-disable') {
+      if (m.from !== control.ownerId) return;
+      control.enabled=false; control.queue=[]; control.active=null;
+      if (control.requestId) control.requestId=null;
+    } else if (m.t === 'control-request') {
+      if (m.target !== control.ownerId || !control.enabled || !control.allowedIds.has(m.from) || m.from === control.ownerId || control.active) return;
+      if (!control.queue.some(q=>q.from===m.from)) control.queue.push({from:m.from,requestId:String(m.requestId||'').slice(0,80)});
+    } else if (m.t === 'control-approve') {
+      if (m.from !== control.ownerId || !control.enabled || !control.allowedIds.has(m.target) || !control.queue.some(q=>q.from===m.target && q.requestId===m.requestId)) return;
+      control.queue=[]; control.active=m.target;
+      if (m.target === me.id) control.requestId=null;
+    } else if (m.t === 'control-deny') {
+      if (m.from !== control.ownerId) return;
+      control.queue=control.queue.filter(q=>q.from!==m.target);
+      if (m.target===me.id) control.requestId=null;
+    } else if (m.t === 'control-revoke') {
+      if (m.from !== control.ownerId) return;
+      control.active=null; control.queue=[]; control.requestId=null;
+    }
+    renderControlPanel();
+  }
+  $('enableControlRequests').onclick=()=>{ if (!window.desktopControl?.isDesktopApp) { toast('A administração do controle só pode ser ativada no TelaNexo para Windows.', true); return; } if (control.ownerId && control.ownerId!==me.id) { toast('Já existe um dono do computador definido nesta sala.', true); return; } const selected=[...$('controlAllowedList').querySelectorAll('input[type=checkbox]:checked')].map(el=>el.value); if (!selected.length) { toast('Selecione pelo menos uma pessoa. Ninguém será autorizado por padrão.', true); return; } control.ownerId=me.id; control.allowedIds=new Set(selected); sendControlPacket({t:'control-enable'}); sendControlPacket({t:'control-allow',allowedIds:selected}); renderControlPanel(); };
+  $('disableControlRequests').onclick=()=>sendControlPacket({t:'control-disable'});
+  $('revokeControl').onclick=()=>sendControlPacket({t:'control-revoke'});
+  $('requestControl').onclick=()=>{
+    if (!control.enabled || !control.ownerId || !control.allowedIds.has(me.id) || control.active || control.requestId) return;
+    control.requestId=crypto.randomUUID ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    sendControlPacket({t:'control-request',target:control.ownerId,requestId:control.requestId});
+    renderControlPanel();
+  };
+
   function sendChatText() {
     const value=$('chatInput').value.trim().slice(0,3000); if(!value) return;
     sendRoomPacket({t:'chat', text:value, from:me.id, senderName:me.name, at:Date.now()});
@@ -1452,6 +1565,9 @@
     const p = participants.get(id);
     if (!p) return;
     participants.delete(id);
+    if (control.allowedIds?.has(id)) { control.allowedIds.delete(id); if (control.active===id) control.active=null; control.queue=control.queue.filter(q=>q.from!==id); }
+    if (control.ownerId === id) { control.ownerId=null; control.enabled=false; control.queue=[]; control.active=null; control.requestId=null; renderControlPanel(); }
+    else { control.queue=control.queue.filter(q=>q.from!==id); if(control.active===id) control.active=null; renderControlPanel(); }
     warned.delete(id);
     const c = outCalls.get(id);
     if (c) { try { c.close(); } catch {} outCalls.delete(id); applyBitrates(); }
