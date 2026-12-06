@@ -1475,11 +1475,18 @@
       if (event.clientX < left || event.clientX > left + dw || event.clientY < top || event.clientY > top + dh) return null;
       return {x:(event.clientX-left)/dw, y:(event.clientY-top)/dh};
     };
-    video.onpointermove = event => {
-      const now = performance.now(); if (now - privateMoveAt < 24) return; privateMoveAt = now;
-      const point = mapPoint(event); if (point) sendPrivateInput({kind:'move',...point});
+    const sendPointerPosition = (event, force = false) => {
+      const now = performance.now(); if (!force && now - privateMoveAt < 24) return;
+      const point = mapPoint(event); if (!point) return;
+      privateMoveAt = now;
+      sendPrivateInput({kind:'move',...point});
     };
-    video.onpointerdown = event => { video.focus(); const button = event.button===2?'right':event.button===1?'middle':'left'; sendPrivateInput({kind:'down',button}); event.preventDefault(); };
+    video.onpointermove = event => sendPointerPosition(event);
+    video.onpointerdown = event => {
+      video.focus(); sendPointerPosition(event, true);
+      const button = event.button===2?'right':event.button===1?'middle':'left';
+      sendPrivateInput({kind:'down',button}); event.preventDefault();
+    };
     video.onpointerup = event => { const button = event.button===2?'right':event.button===1?'middle':'left'; sendPrivateInput({kind:'up',button}); event.preventDefault(); };
     video.oncontextmenu = event => event.preventDefault();
     video.onwheel = event => { sendPrivateInput({kind:'wheel',delta:Math.max(-1200,Math.min(1200,Math.round(-event.deltaY)))}); event.preventDefault(); };
