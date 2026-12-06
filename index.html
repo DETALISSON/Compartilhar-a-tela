@@ -744,7 +744,7 @@
     if (packet.t === 'control-permission-received') return typeof packet.target === 'string' && validPeerId(packet.target) && typeof packet.requestId === 'string' && packet.requestId.length <= 80;
     if (packet.t === 'control-state') return typeof packet.ownerId === 'string' && validPeerId(packet.ownerId) && Array.isArray(packet.allowedIds) && packet.allowedIds.length <= 16 && packet.allowedIds.every(validPeerId) && typeof packet.enabled === 'boolean' && (packet.active == null || validPeerId(packet.active));
     if (packet.t === 'control-allow') return Array.isArray(packet.allowedIds) && packet.allowedIds.length <= 16 && packet.allowedIds.every(validPeerId);
-    if (packet.t === 'control-request' || packet.t === 'control-approve' || packet.t === 'control-deny' || packet.t === 'control-cancel' || packet.t === 'control-permission-request' || packet.t === 'control-permission-approve' || packet.t === 'control-permission-deny' || packet.t === 'control-permission-received') return typeof packet.target === 'string' && validPeerId(packet.target) && (!packet.requestId || (typeof packet.requestId === 'string' && packet.requestId.length <= 80));
+    if (packet.t === 'control-request' || packet.t === 'control-approve' || packet.t === 'control-deny' || packet.t === 'control-cancel' || packet.t === 'control-permission-request' || packet.t === 'control-permission-approve' || packet.t === 'control-permission-deny') return typeof packet.target === 'string' && validPeerId(packet.target) && (!packet.requestId || (typeof packet.requestId === 'string' && packet.requestId.length <= 80));
     if (packet.t === 'file-meta') {
       const size = Number(packet.fileSize), chunks = Number(packet.totalChunks);
       const idOk = typeof packet.fileId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(packet.fileId);
@@ -1010,7 +1010,7 @@
   // participants: Map<id, { name, avatar }>
   const participants = new Map();
   // Estado remoto selecionado (PC de outra pessoa) e estado local do meu PC são independentes.
-  const control = { ownerId:null, enabled:false, allowedIds:new Set(), queue:[], permissionRequests:[], active:null, requestId:null, permissionTarget:null, permissionTimeout:null };
+  const control = { ownerId:null, enabled:false, allowedIds:new Set(), queue:[], permissionRequests:[], active:null, requestId:null, permissionRequestId:null, permissionTarget:null, permissionRequestTimer:null };
   const ownControl = { enabled:false, allowedIds:new Set(), queue:[], permissionRequests:[], active:null };
   const privateControl = { token:null, controllerId:null, conn:null, call:null, stream:null, startingFor:null, role:null, localActivityOff:null, popup:null, popupClosing:false, pendingCall:null };
   let privateMoveAt = 0;
@@ -1683,13 +1683,27 @@
   /* ---------- Passar o controle: permissões, fila e aprovação ---------- */
   function sendControlPacket(packet) {
     const payload = { ...packet, from:me.id, at:Date.now() };
-    const permissionFlow = ['control-permission-request','control-permission-approve','control-permission-deny','control-permission-received'].includes(packet.t);
+    const permissionFlow = ['control-permission-request','control-permission-approve','control-permission-deny'].includes(packet.t);
     if (isHost) {
       if (permissionFlow) {
         if (payload.target === me.id) { handleControlPacket(payload); return; }
         const targetConn = hubConns.get(payload.target);
-        if (targetConn?.open) { try { targetConn.send(payload); } catch { toast('Não foi possível enviar ao computador selecionado.', true); } }
-        else toast('O participante selecionado não está conectado à sala.', true);
+        if (targetConn?.open) {
+          try { targetConn.send(payload); }
+          catch {
+            if (packet.t === 'control-permission-request') {
+              control.permissionRequestId = null; control.permissionTarget = null;
+              renderControlPanel();
+            }
+            toast('Não foi possível enviar ao computador selecionado.', true);
+          }
+        } else {
+          if (packet.t === 'control-permission-request') {
+            control.permissionRequestId = null; control.permissionTarget = null;
+            renderControlPanel();
+          }
+          toast('O participante selecionado não está conectado à sala.', true);
+        }
         return;
       }
       handleControlPacket(payload);
@@ -1746,20 +1760,24 @@
     if (!m || typeof m.from !== 'string') return;
     if (m.t === 'control-permission-error') {
       if (m.requestId && m.requestId === control.permissionRequestId) {
-        if (control.permissionTimeout) clearTimeout(control.permissionTimeout);
-        control.permissionTimeout=null; control.permissionRequestId=null; control.permissionTarget=null;
+        clearTimeout(control.permissionRequestTimer);
+        control.permissionRequestTimer = null;
+        control.permissionRequestId = null;
+        control.permissionTarget = null;
         renderControlPanel();
       }
-      toast(m.reason || 'Não foi possível entregar a solicitação.', true); return;
+      toast(m.reason || 'Não foi possível entregar a solicitação.', true);
+      return;
     }
     if (m.t === 'control-permission-received') {
       if (m.target !== me.id || m.requestId !== control.permissionRequestId) return;
-      if (control.permissionTimeout) clearTimeout(control.permissionTimeout);
-      control.permissionTimeout=null;
-      privateControlStatus('Pedido recebido pelo outro computador. Aguardando a aprovação.');
-      $('myControlStatus').textContent='Pedido recebido. Aguardando a aprovação do dono do computador.';
-      toast('O outro computador recebeu seu pedido.');
+      clearTimeout(control.permissionRequestTimer);
+      control.permissionRequestTimer = null;
+      control.permissionRequestId = null;
+      control.permissionTarget = null;
       renderControlPanel();
+      privateControlStatus('O outro computador recebeu seu pedido. Aguardando autorização.');
+      toast('Pedido recebido pelo computador selecionado. Aguardando aprovação.');
       return;
     }
     // O anfitrião da sala envia um retrato do estado atual para quem acabou
@@ -1784,19 +1802,18 @@
       if (!requestId) return;
       if (!ownControl.permissionRequests.some(q=>q.from===m.from && q.requestId===requestId)) ownControl.permissionRequests.push({from:m.from,requestId});
       renderControlPanel();
-      // Confirma ao solicitante que o pedido chegou ao aplicativo destinatário.
-      // O ACK percorre o mesmo roteador da sala, sem depender de quem é o anfitrião.
-      sendControlPacket({t:'control-permission-received',target:m.from,requestId,ownerId:me.id});
+      // Confirma ao solicitante somente depois de validar e inserir o pedido na fila local.
+      sendControlPacket({t:'control-permission-received',target:m.from,requestId});
       toast(`${controlName(m.from)} pediu autorização para acessar este PC.`);
     } else if (m.t === 'control-permission-approve') {
       if (m.target !== me.id || (m.ownerId && m.from !== m.ownerId)) return;
       control.ownerId=m.from; control.allowedIds.add(me.id); control.enabled=true;
-      if (control.permissionTimeout) clearTimeout(control.permissionTimeout); control.permissionTimeout=null;
+      clearTimeout(control.permissionRequestTimer); control.permissionRequestTimer=null;
       control.permissionRequestId=null; control.permissionTarget=null;
       privateControlStatus('Autorização concedida. Agora você pode solicitar o controle.');
     } else if (m.t === 'control-permission-deny') {
       if (m.target !== me.id || (m.ownerId && m.from !== m.ownerId)) return;
-      if (control.permissionTimeout) clearTimeout(control.permissionTimeout); control.permissionTimeout=null;
+      clearTimeout(control.permissionRequestTimer); control.permissionRequestTimer=null;
       control.permissionRequestId=null; control.permissionTarget=null;
       privateControlStatus('O participante recusou sua solicitação de autorização.');
     } else     if (m.t === 'control-allow') {
@@ -1862,20 +1879,19 @@
     const target=$('controlTargetSelect').value;
     if (!validPeerId(target) || target===me.id) return;
     const requestId=crypto.randomUUID ? crypto.randomUUID() : `perm-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    if (control.permissionTimeout) clearTimeout(control.permissionTimeout);
+    clearTimeout(control.permissionRequestTimer);
     control.permissionRequestId=requestId; control.permissionTarget=target;
     sendControlPacket({t:'control-permission-request',target,requestId});
-    privateControlStatus('Pedido enviado. Aguardando confirmação de recebimento.');
+    privateControlStatus('Pedido enviado. Aguardando confirmação de recebimento pelo outro computador.');
     $('requestPermission').disabled=true;
     $('requestPermission').textContent='Enviando pedido…';
-    $('myControlStatus').textContent='Enviando pedido ao outro computador…';
-    // Não deixa o botão preso em “Pedido enviado” se o host ou o destino não responder.
-    control.permissionTimeout=setTimeout(()=>{
-      if (control.permissionRequestId!==requestId) return;
-      control.permissionRequestId=null; control.permissionTarget=null; control.permissionTimeout=null;
+    $('myControlStatus').textContent='Aguardando confirmação de recebimento do outro computador.';
+    control.permissionRequestTimer=setTimeout(()=>{
+      if (control.permissionRequestId !== requestId) return;
+      control.permissionRequestId=null; control.permissionTarget=null; control.permissionRequestTimer=null;
       renderControlPanel();
-      privateControlStatus('Não houve confirmação de recebimento. Verifique se o computador de destino está conectado e com o TelaNexo aberto.');
-      toast('O pedido não foi confirmado pelo outro computador. Tente novamente.',true);
+      privateControlStatus('Não houve confirmação de recebimento. Verifique se o aplicativo TelaNexo está aberto no computador de destino e se ambos continuam conectados à sala.');
+      toast('O computador selecionado não confirmou o recebimento do pedido. Tente novamente após verificar a conexão.', true);
     },15000);
   };
   $('requestControl').onclick=()=>{
