@@ -1434,6 +1434,15 @@
     return true;
   }
 
+  if (window.desktopControl?.onGamepadBridgeStatus) {
+    window.desktopControl.onGamepadBridgeStatus(status => {
+      if (privateControl.role === 'owner') privateControlStatus(status);
+    });
+    window.desktopControl.getGamepadBridgeStatus?.().then(status => {
+      if (status && privateControl.role === 'owner') privateControlStatus(status);
+    }).catch(() => {});
+  }
+
   function privateControlStatus(text) {
     const el = $('privateControlStatus');
     if (el) el.textContent = text;
@@ -1522,10 +1531,17 @@
         const state = message.state;
         if (!state || typeof state !== 'object' || typeof state.connected !== 'boolean' || !Number.isInteger(state.index) || state.index < -1 || state.index > 15 || typeof state.id !== 'string' || state.id.length > 100 || typeof state.mapping !== 'string' || state.mapping.length > 20 || !Array.isArray(state.buttons) || state.buttons.length > 32 || !state.buttons.every(v => Number.isFinite(v) && v >= 0 && v <= 1) || !Array.isArray(state.axes) || state.axes.length > 16 || !state.axes.every(v => Number.isFinite(v) && v >= -1 && v <= 1)) return;
         privateControl.lastGamepadSnapshot = { connected:state.connected, index:state.index, id:state.id, mapping:state.mapping, buttons:state.buttons.slice(), axes:state.axes.slice(), receivedAt:Date.now() };
+        if (window.desktopControl?.sendGamepadState && privateControl.token) {
+          const bridgeResult = await window.desktopControl.sendGamepadState(privateControl.token, controllerId, state);
+          if (!bridgeResult?.ok && bridgeResult?.reason === 'bridge-not-ready') {
+            const bridgeStatus = bridgeResult.status || 'Ponte nativa ainda não disponível.';
+            privateControlStatus('Controle remoto recebido, mas saída virtual indisponível: ' + bridgeStatus);
+          }
+        }
         const signature = state.connected ? `${state.index}|${state.id}|${state.mapping}|${state.buttons.length}|${state.axes.length}` : 'disconnected';
         if (privateControl.gamepadState !== signature) {
           privateControl.gamepadState = signature;
-          const statusText = state.connected ? `🎮 Controle recebido: ${state.id || 'Gamepad'} · ${state.buttons.length} botões · ${state.axes.length} eixos. Captura e transmissão ativas; saída virtual ainda não instalada.` : '🎮 Controle desconectado. Aguardando outro controle…';
+          const statusText = state.connected ? `🎮 Controle recebido: ${state.id || 'Gamepad'} · ${state.buttons.length} botões · ${state.axes.length} eixos. Controle recebido; verificando saída HID virtual.` : '🎮 Controle desconectado. Aguardando outro controle…';
           privateControlStatus(statusText);
           try { conn.send({t:'control-gamepad-status', status:statusText}); } catch {}
           toast(statusText, false);
