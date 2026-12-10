@@ -1595,9 +1595,24 @@
   }
 
   function startPrivateGamepadCapture() {
-    if (privateControl.gamepadStop || privateControl.role !== 'controller' || !privateControl.conn?.open || control.active !== me.id) return;
-    const nav = window.navigator;
     const status = $('gamepadCaptureStatus');
+    // Antes essas condições faziam a função sair em silêncio, sem avisar nada
+    // na tela — por isso parecia que "não acontecia nada" ao apertar o botão.
+    // Agora cada caso mostra uma mensagem específica.
+    if (privateControl.gamepadStop) return; // já está rodando, segue normal.
+    if (privateControl.role !== 'controller') {
+      if (status) status.textContent = 'Não foi possível ativar: esta aba ainda não está no papel de controlador (role="' + privateControl.role + '"). Feche e abra a sessão de controle remoto de novo.';
+      return;
+    }
+    if (!privateControl.conn?.open) {
+      if (status) status.textContent = 'Não foi possível ativar: a conexão com o computador ainda não está aberta. Aguarde a sessão conectar e tente de novo.';
+      return;
+    }
+    if (control.active !== me.id) {
+      if (status) status.textContent = 'Não foi possível ativar: você não está com o controle ativo nesta sala agora.';
+      return;
+    }
+    const nav = window.navigator;
     const details = $('gamepadCaptureDetails');
     const button = $('gamepadConnect');
     if (!nav || typeof nav.getGamepads !== 'function') {
@@ -1757,7 +1772,21 @@
   }
 
   if ($('gamepadConnect')) $('gamepadConnect').addEventListener('click', startPrivateGamepadCapture);
-    if ($('gamepadCalibrate')) $('gamepadCalibrate').addEventListener('click', () => { privateControl.runCalibration?.(); });
+  if ($('gamepadCalibrate')) $('gamepadCalibrate').addEventListener('click', () => {
+      // Calibrar exige que a leitura do controle já esteja ativa (é o que
+      // cria privateControl.runCalibration). Se a pessoa clicar direto em
+      // "Calibrar" sem ter clicado antes em "Ativar leitura do controle",
+      // ativamos sozinhos antes de calibrar, em vez de não fazer nada.
+      if (!privateControl.gamepadStop) startPrivateGamepadCapture();
+      let tries = 0;
+      const tryCalibrate = () => {
+        if (privateControl.runCalibration) { privateControl.runCalibration(); return; }
+        if (++tries < 20) { setTimeout(tryCalibrate, 100); return; }
+        const status = $('gamepadCaptureStatus');
+        if (status) status.textContent = 'Não foi possível iniciar a calibração. Toque em "Ativar leitura do controle" primeiro e tente de novo.';
+      };
+      tryCalibrate();
+    });
 
   function attachPrivateVideo(call, mediaStream) {
     if (call.peer !== control.ownerId || !control.allowedIds.has(me.id) || !call.metadata || call.metadata.purpose !== 'private-control-video' || call.metadata.ownerId !== control.ownerId) { try { call.close(); } catch {} return; }
