@@ -743,7 +743,7 @@
 </div>
 
 <section id="privateControlView" class="hidden" aria-label="Controle remoto privado">
-  <div class="private-control-head"><strong>🖱️ Controle remoto privado</strong><span id="privateControlStatus">Conectando ao computador…</span><button type="button" id="privateControlFullscreen" class="sec">⛶ Tela cheia</button><button id="privateControlExit" class="danger">Encerrar controle</button></div>
+  <div class="private-control-head"><strong>🖱️ Controle remoto privado</strong><span id="privateControlStatus">Conectando ao computador…</span><button type="button" id="privateControlSound" class="sec">🔊 Som</button><button type="button" id="privateControlFullscreen" class="sec">⛶ Tela cheia</button><button id="privateControlExit" class="danger">Encerrar controle</button></div>
   <div id="privateControlViewport"><video id="privateControlVideo" autoplay playsinline tabindex="0"></video></div>
   <div class="private-control-foot">Clique na tela para enviar comandos. Teclas recebidas durante a sessão são encaminhadas ao computador. A atividade local do dono tem prioridade.</div>
   <div id="gamepadCapturePanel" class="hidden" role="status" aria-live="polite">
@@ -751,6 +751,7 @@
   <div id="gamepadCaptureStatus">Sessão privada conectada. Toque no botão para ativar a leitura do controle neste navegador.</div>
   <div id="gamepadCaptureDetails">Aguardando ativação…</div>
   <button id="gamepadConnect" type="button" >Ativar leitura do controle</button>
+  <button id="gamepadCalibrate" type="button" class="sec">Calibrar este controle</button>
   </div>
 </section>
 
@@ -1492,7 +1493,7 @@
       setupOwnerControlConn(conn, controllerId);
       const prepared = await window.desktopControl.preparePrivateCapture();
       if (!prepared) throw new Error('Não foi possível preparar a captura privada.');
-      const captured = await navigator.mediaDevices.getDisplayMedia({ video:{ frameRate:{ ideal:30, max:30 } }, audio:false });
+      const captured = await navigator.mediaDevices.getDisplayMedia({ video:{ frameRate:{ ideal:30, max:30 } }, audio:{ echoCancellation:false, noiseSuppression:false, autoGainControl:false } });
       if (ownControl.active !== controllerId) { captured.getTracks().forEach(t=>t.stop()); throw new Error('A autorização foi encerrada.'); }
       const videoTrack = captured.getVideoTracks()[0];
       if (!videoTrack || videoTrack.readyState !== 'live') {
@@ -1607,6 +1608,15 @@
       return;
     }
     let raf = 0, lastSent = '', lastSentAt = 0, stopped = false, lastPadIndex = -1, lastOwnerStatus = '';
+    let currentPadId = '', currentPadMap = null;
+    // Mapeamento calibrado deste controle: alguns controles Bluetooth genéricos
+    // não seguem a posição padrão de botões (setinhas/Start/Select/L/R/ZL/ZR),
+    // e a posição pode até mudar entre reconexões. Guardamos a calibração por
+    // ID do controle no localStorage deste navegador, e mandamos junto do
+    // estado ("map") para o PC montar o relatório HID certo.
+    const padMapKey = id => 'tn_padmap::' + String(id || '').slice(0, 80);
+    const loadPadMap = id => { try { const raw = localStorage.getItem(padMapKey(id)); return raw ? JSON.parse(raw) : null; } catch { return null; } };
+    const savePadMap = (id, map) => { try { localStorage.setItem(padMapKey(id), JSON.stringify(map)); } catch {} };
     // Alguns controles Bluetooth também emitem teclas (A=Enter, B=Escape,
     // direcional=Arrow keys). Não basta bloquear essas teclas: isso impedia
     // que chegassem ao PC. Durante a sessão, encaminhamos keydown/keyup ao
@@ -1636,7 +1646,12 @@
       try { pads = Array.from(nav.getGamepads() || []); } catch (error) {
         if (status) status.textContent = 'O navegador bloqueou a leitura do controle. Toque na página e tente novamente.';
       }
-      const pad = pads.find(item => item && item.connected) || null;
+      // Prefere a interface com mapeamento "standard" do navegador (posição
+      // fixa e confiável: setinhas sempre 12-15, Start=9, Select=8, L=4, R=5,
+      // gatilhos=6/7). Alguns controles Bluetooth se registram como mais de um
+      // "gamepad" ao mesmo tempo (uma interface de joystick de verdade e outra
+      // genérica), e pegar a errada bagunça a numeração dos botões.
+      const pad = pads.find(item => item && item.connected && item.mapping === 'standard') || pads.find(item => item && item.connected) || null;
       if (!pad) {
         if (lastPadIndex !== -1 || lastSent !== 'disconnected') {
           lastPadIndex = -1; lastSent = 'disconnected'; lastSentAt = now;
@@ -1645,13 +1660,18 @@
         if (status) status.textContent = 'Nenhum controle detectado. Conecte-o ao aparelho e pressione algum botão. Em celulares, mantenha esta página em primeiro plano.';
         if (details) details.textContent = `Navegador: ${nav.userAgent}\nSlots consultados: ${pads.length}`;
       } else {
+        if (currentPadId !== String(pad.id || '')) {
+          currentPadId = String(pad.id || '');
+          currentPadMap = loadPadMap(currentPadId);
+        }
         const state = {
           connected:true,
           index:Math.max(0,Math.min(15,Number.isInteger(pad.index)?pad.index:0)),
           id:String(pad.id || 'Gamepad').slice(0,100),
           mapping:String(pad.mapping || '').slice(0,20),
           buttons:Array.from(pad.buttons || []).slice(0,32).map(b => Math.max(0,Math.min(1,Number(b?.value ?? (b?.pressed ? 1 : 0)) || 0))),
-          axes:Array.from(pad.axes || []).slice(0,16).map(a => Math.max(-1,Math.min(1,Number(a) || 0)))
+          axes:Array.from(pad.axes || []).slice(0,16).map(a => Math.max(-1,Math.min(1,Number(a) || 0))),
+          map: currentPadMap || null
         };
         const signature = JSON.stringify(state);
         if ((signature !== lastSent && now - lastSentAt >= 30) || now - lastSentAt >= 1000) {
@@ -1675,6 +1695,47 @@
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', wake);
     document.addEventListener('pointerdown', wake, {passive:true});
+    privateControl.runCalibration = async () => {
+      if (stopped) return;
+      const stepList = [
+        {key:'up', label:'Seta para CIMA'}, {key:'down', label:'Seta para BAIXO'},
+        {key:'left', label:'Seta para ESQUERDA'}, {key:'right', label:'Seta para DIREITA'},
+        {key:'start', label:'START'}, {key:'select', label:'SELECT'},
+        {key:'l', label:'L'}, {key:'r', label:'R'},
+        {key:'zl', label:'ZL (gatilho esquerdo)'}, {key:'zr', label:'ZR (gatilho direito)'}
+      ];
+      const map = {};
+      let padId = currentPadId;
+      const readVals = () => {
+        const pads = Array.from(nav.getGamepads() || []);
+        const p = pads.find(x => x && x.connected);
+        if (p && p.id) padId = String(p.id);
+        return p ? Array.from(p.buttons || []).map(b => Number(b?.value ?? (b?.pressed ? 1 : 0)) || 0) : [];
+      };
+      for (const step of stepList) {
+        if (status) status.textContent = `Calibração: pressione e SEGURE "${step.label}" por um instante… (pula sozinho em 6s se o controle não tiver esse botão)`;
+        const baseline = readVals();
+        const found = await new Promise(resolve => {
+          const deadline = performance.now() + 6000;
+          const check = () => {
+            if (stopped) { resolve(-1); return; }
+            const vals = readVals();
+            for (let i = 0; i < vals.length; i++) {
+              if (vals[i] >= 0.5 && (baseline[i] || 0) < 0.5) { resolve(i); return; }
+            }
+            if (performance.now() >= deadline) { resolve(-1); return; }
+            requestAnimationFrame(check);
+          };
+          check();
+        });
+        if (found >= 0) map[step.key] = found;
+        if (status) status.textContent = found >= 0 ? `"${step.label}" = botão ${found}. Solte e aguarde…` : `"${step.label}" não detectado, pulando…`;
+        await new Promise(r => setTimeout(r, 900));
+      }
+      if (padId) { savePadMap(padId, map); currentPadId = padId; currentPadMap = map; }
+      if (status) status.textContent = 'Calibração concluída! Mapeamento salvo para este controle.';
+      if (details) details.textContent = JSON.stringify(map, null, 1);
+    };
     privateControl.gamepadStop = () => {
       if (stopped) return; stopped = true;
       try { if (raf) window.cancelAnimationFrame(raf); } catch {}
@@ -1696,6 +1757,7 @@
   }
 
   if ($('gamepadConnect')) $('gamepadConnect').addEventListener('click', startPrivateGamepadCapture);
+    if ($('gamepadCalibrate')) $('gamepadCalibrate').addEventListener('click', () => { privateControl.runCalibration?.(); });
 
   function attachPrivateVideo(call, mediaStream) {
     if (call.peer !== control.ownerId || !control.allowedIds.has(me.id) || !call.metadata || call.metadata.purpose !== 'private-control-video' || call.metadata.ownerId !== control.ownerId) { try { call.close(); } catch {} return; }
@@ -1708,10 +1770,18 @@
     const video = $('privateControlVideo');
     if (!controlView || !video) { try { call.close(); } catch {} stopPrivateControl('A tela de controle remoto não está disponível.'); return; }
     controlView.classList.remove('hidden');
-    video.muted = true;
+    video.muted = false;
+    video.volume = 1;
     video.autoplay = true;
     video.playsInline = true;
     video.srcObject = mediaStream;
+    const soundButton = $('privateControlSound');
+    const showSound = () => { if (soundButton) soundButton.textContent = video.muted ? '🔇 Ativar som' : '🔊 Som ligado'; };
+    video.onvolumechange = showSound;
+    if (soundButton) soundButton.onclick = () => { video.muted = !video.muted; video.play().catch(() => {}); showSound(); };
+    showSound();
+    // Se o navegador bloquear a reprodução com som, mostra o vídeo mudo; o botão liga o som.
+    video.play().catch(error => { if (error?.name === 'NotAllowedError') { video.muted = true; showSound(); video.play().catch(() => {}); } });
     const describePrivateStream = () => {
       const tracks = mediaStream.getVideoTracks();
       const track = tracks[0];
