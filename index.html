@@ -572,6 +572,21 @@
     #gamepadConnect{width:100%;padding:10px;border:0;border-radius:9px;background:linear-gradient(135deg,#7667ff,#5143d8);color:white;font-weight:700;cursor:pointer}
     #gamepadConnect:disabled{opacity:.65;cursor:default}#privateControlView,#gamepadCapturePanel{overscroll-behavior:contain}
     @media(max-width:600px){#gamepadCapturePanel{align-self:stretch;width:100%;max-height:26vh}}
+    #padCalibrateOverlay{position:fixed;inset:0;z-index:9999;background:rgba(5,6,12,.92);display:flex;align-items:center;justify-content:center;padding:16px}
+    #padCalibrateOverlay.hidden{display:none}
+    #padCalibrateBox{width:min(480px,100%);max-height:88vh;overflow:auto;background:#12162a;border:1px solid rgba(129,120,255,.5);border-radius:16px;padding:16px;display:grid;gap:10px;color:#eef2ff}
+    #padCalibrateHint{font-size:12.5px;color:#aab2cc;line-height:1.5}
+    #padCalibrateList{display:grid;gap:8px}
+    .padCalRow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;border-radius:12px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08)}
+    .padCalRow.waiting{border-color:#ffb020;background:rgba(255,176,32,.12)}
+    .padCalRow.done{border-color:#43d17a;background:rgba(67,209,122,.1)}
+    .padCalRowLabel{font-weight:600;font-size:14px}
+    .padCalRowValue{font-size:12.5px;color:#c4cbe0}
+    .padCalRowBtn{padding:10px 16px;border-radius:9px;border:0;background:linear-gradient(135deg,#7667ff,#5143d8);color:#fff;font-weight:700;cursor:pointer;font-size:13px;min-height:40px}
+    #padCalibrateFoot{display:flex;gap:10px;justify-content:flex-end;margin-top:4px}
+    #padCalibrateFoot button{padding:12px 16px;border-radius:9px;border:0;cursor:pointer;font-weight:700;min-height:44px}
+    #padCalibrateSave{background:linear-gradient(135deg,#43d17a,#1f9e57);color:#06210f}
+    #padCalibrateCancel{background:rgba(255,255,255,.08);color:#eef2ff}
 
 
   /* 1.5.2 — sala mobile em coluna: painel lateral vira gaveta, nunca ocupa a tela por padrão. */
@@ -754,6 +769,18 @@
   <button id="gamepadCalibrate" type="button" class="sec">Calibrar este controle</button>
   </div>
 </section>
+
+<div id="padCalibrateOverlay" class="hidden" role="dialog" aria-modal="true" aria-label="Calibrar controle">
+  <div id="padCalibrateBox">
+    <strong>🎮 Calibrar controle</strong>
+    <div id="padCalibrateHint">Toque em "Testar" no item que quiser e depois aperte o botão correspondente no controle físico. Pode refazer quantas vezes quiser, em qualquer ordem, antes de salvar.</div>
+    <div id="padCalibrateList"></div>
+    <div id="padCalibrateFoot">
+      <button id="padCalibrateCancel" type="button" class="sec">Fechar sem salvar</button>
+      <button id="padCalibrateSave" type="button">Salvar calibração</button>
+    </div>
+  </div>
+</div>
 
 <!-- Ajustes -->
 <div id="settings" class="modal hidden">
@@ -1715,49 +1742,92 @@
     window.addEventListener('focus', wake);
     document.addEventListener('visibilitychange', wake);
     document.addEventListener('pointerdown', wake, {passive:true});
-    privateControl.runCalibration = async () => {
-      if (stopped || calibrating) return;
-      calibrating = true;
+    privateControl.runCalibration = () => {
+      if (stopped) return;
+      openPadCalibrationOverlay();
+    };
+    function openPadCalibrationOverlay() {
+      const overlay = $('padCalibrateOverlay');
+      const listEl = $('padCalibrateList');
+      if (!overlay || !listEl) return;
       const stepList = [
-        {key:'up', label:'Seta para CIMA'}, {key:'down', label:'Seta para BAIXO'},
-        {key:'left', label:'Seta para ESQUERDA'}, {key:'right', label:'Seta para DIREITA'},
+        {key:'up', label:'Seta CIMA'}, {key:'down', label:'Seta BAIXO'},
+        {key:'left', label:'Seta ESQUERDA'}, {key:'right', label:'Seta DIREITA'},
         {key:'start', label:'START'}, {key:'select', label:'SELECT'},
         {key:'l', label:'L'}, {key:'r', label:'R'},
         {key:'zl', label:'ZL (gatilho esquerdo)'}, {key:'zr', label:'ZR (gatilho direito)'}
       ];
-      const map = {};
-      let padId = currentPadId;
+      const workingMap = Object.assign({}, currentPadMap || {});
+      let capturingKey = null, capRaf = 0;
+      listEl.innerHTML = '';
+      const rowEls = {};
       const readVals = () => {
         const pads = Array.from(nav.getGamepads() || []);
         const p = pads.find(x => x && x.connected);
-        if (p && p.id) padId = String(p.id);
         return p ? Array.from(p.buttons || []).map(b => Number(b?.value ?? (b?.pressed ? 1 : 0)) || 0) : [];
       };
-      for (const step of stepList) {
-        if (status) status.textContent = `Calibração: pressione e SEGURE "${step.label}" por um instante… (pula sozinho em 6s se o controle não tiver esse botão)`;
+      const stopCapture = () => { if (capRaf) cancelAnimationFrame(capRaf); capRaf = 0; capturingKey = null; };
+      const startCapture = step => {
+        stopCapture();
+        capturingKey = step.key;
+        const row = rowEls[step.key];
+        row.classList.add('waiting'); row.classList.remove('done');
+        row.querySelector('[data-role="value"]').textContent = 'Aperte o botão agora… (6s)';
         const baseline = readVals();
-        const found = await new Promise(resolve => {
-          const deadline = performance.now() + 6000;
-          const check = () => {
-            if (stopped) { resolve(-1); return; }
-            const vals = readVals();
-            for (let i = 0; i < vals.length; i++) {
-              if (vals[i] >= 0.5 && (baseline[i] || 0) < 0.5) { resolve(i); return; }
+        const deadline = performance.now() + 6000;
+        const check = () => {
+          if (capturingKey !== step.key) return;
+          const vals = readVals();
+          for (let i = 0; i < vals.length; i++) {
+            if (vals[i] >= 0.5 && (baseline[i] || 0) < 0.5) {
+              workingMap[step.key] = i;
+              row.classList.remove('waiting'); row.classList.add('done');
+              row.querySelector('[data-role="value"]').textContent = 'Botão ' + i + ' ✓';
+              capturingKey = null;
+              return;
             }
-            if (performance.now() >= deadline) { resolve(-1); return; }
-            requestAnimationFrame(check);
-          };
-          check();
-        });
-        if (found >= 0) map[step.key] = found;
-        if (status) status.textContent = found >= 0 ? `"${step.label}" = botão ${found}. Solte e aguarde…` : `"${step.label}" não detectado, pulando…`;
-        await new Promise(r => setTimeout(r, 900));
+          }
+          if (performance.now() >= deadline) {
+            row.classList.remove('waiting');
+            row.querySelector('[data-role="value"]').textContent = Number.isInteger(workingMap[step.key]) ? 'Botão ' + workingMap[step.key] : 'Não detectado — toque em Testar de novo';
+            capturingKey = null;
+            return;
+          }
+          capRaf = requestAnimationFrame(check);
+        };
+        capRaf = requestAnimationFrame(check);
+      };
+      stepList.forEach(step => {
+        const row = document.createElement('div');
+        row.className = 'padCalRow';
+        const current = Number.isInteger(workingMap[step.key]) ? ('Botão ' + workingMap[step.key]) : 'Não calibrado';
+        row.innerHTML = `<div><div class="padCalRowLabel">${step.label}</div><div class="padCalRowValue" data-role="value">${current}</div></div><button type="button" class="padCalRowBtn" data-role="btn">Testar</button>`;
+        listEl.appendChild(row);
+        rowEls[step.key] = row;
+        row.querySelector('[data-role="btn"]').addEventListener('click', () => startCapture(step));
+      });
+      overlay.classList.remove('hidden');
+      const onCancel = () => { stopCapture(); overlay.classList.add('hidden'); cleanup(); };
+      const onSave = () => {
+        stopCapture();
+        let padId = currentPadId;
+        if (!padId) {
+          const pads = Array.from(nav.getGamepads() || []);
+          const p = pads.find(x => x && x.connected);
+          if (p && p.id) padId = String(p.id);
+        }
+        if (padId) { savePadMap(padId, workingMap); currentPadId = padId; currentPadMap = workingMap; }
+        overlay.classList.add('hidden');
+        cleanup();
+        if (status) status.textContent = 'Calibração salva para este controle.';
+      };
+      function cleanup() {
+        $('padCalibrateCancel')?.removeEventListener('click', onCancel);
+        $('padCalibrateSave')?.removeEventListener('click', onSave);
       }
-      if (padId) { savePadMap(padId, map); currentPadId = padId; currentPadMap = map; }
-      if (status) status.textContent = 'Calibração concluída! Mapeamento salvo para este controle.';
-      if (details) details.textContent = JSON.stringify(map, null, 1);
-      calibrating = false;
-    };
+      $('padCalibrateCancel')?.addEventListener('click', onCancel);
+      $('padCalibrateSave')?.addEventListener('click', onSave);
+    }
     privateControl.gamepadStop = () => {
       if (stopped) return; stopped = true;
       try { if (raf) window.cancelAnimationFrame(raf); } catch {}
