@@ -1623,7 +1623,7 @@
       return;
     }
     let raf = 0, lastSent = '', lastSentAt = 0, stopped = false, lastPadIndex = -1, lastOwnerStatus = '';
-    let currentPadId = '', currentPadMap = null;
+    let currentPadId = '', currentPadMap = null, calibrating = false;
     // Mapeamento calibrado deste controle: alguns controles Bluetooth genéricos
     // não seguem a posição padrão de botões (setinhas/Start/Select/L/R/ZL/ZR),
     // e a posição pode até mudar entre reconexões. Guardamos a calibração por
@@ -1692,10 +1692,15 @@
         if ((signature !== lastSent && now - lastSentAt >= 30) || now - lastSentAt >= 1000) {
           lastSent = signature; lastSentAt = now; lastPadIndex = state.index; sendState(state);
         }
-        const activeButtons = state.buttons.map((v,i)=>v>.08?`${i}:${v.toFixed(2)}`:null).filter(Boolean).join('  ') || 'nenhum';
-        const activeAxes = state.axes.map((v,i)=>Math.abs(v)>.08?`${i}:${v.toFixed(2)}`:null).filter(Boolean).join('  ') || 'centro';
-        if (status) status.textContent = `Controle detectado e transmitindo · ${state.id}`;
-        if (details) details.textContent = `Índice: ${state.index} | Mapeamento: ${state.mapping || 'genérico'}\nBotões ativos: ${activeButtons}\nEixos: ${activeAxes}`;
+        // Enquanto a calibração estiver rodando, não sobrescreve o texto dela
+        // aqui — senão esse loop (que roda a cada frame) apaga a mensagem da
+        // calibração assim que ela aparece.
+        if (!calibrating) {
+          const activeButtons = state.buttons.map((v,i)=>v>.08?`${i}:${v.toFixed(2)}`:null).filter(Boolean).join('  ') || 'nenhum';
+          const activeAxes = state.axes.map((v,i)=>Math.abs(v)>.08?`${i}:${v.toFixed(2)}`:null).filter(Boolean).join('  ') || 'centro';
+          if (status) status.textContent = `Controle detectado e transmitindo · ${state.id}`;
+          if (details) details.textContent = `Índice: ${state.index} | Mapeamento: ${state.mapping || 'genérico'}\nBotões ativos: ${activeButtons}\nEixos: ${activeAxes}`;
+        }
         if (lastOwnerStatus !== 'Controle conectado e enviando dados ao computador.') { lastOwnerStatus = 'Controle conectado e enviando dados ao computador.'; privateControlStatus(lastOwnerStatus); }
       }
       raf = window.requestAnimationFrame(poll);
@@ -1711,7 +1716,8 @@
     document.addEventListener('visibilitychange', wake);
     document.addEventListener('pointerdown', wake, {passive:true});
     privateControl.runCalibration = async () => {
-      if (stopped) return;
+      if (stopped || calibrating) return;
+      calibrating = true;
       const stepList = [
         {key:'up', label:'Seta para CIMA'}, {key:'down', label:'Seta para BAIXO'},
         {key:'left', label:'Seta para ESQUERDA'}, {key:'right', label:'Seta para DIREITA'},
@@ -1750,6 +1756,7 @@
       if (padId) { savePadMap(padId, map); currentPadId = padId; currentPadMap = map; }
       if (status) status.textContent = 'Calibração concluída! Mapeamento salvo para este controle.';
       if (details) details.textContent = JSON.stringify(map, null, 1);
+      calibrating = false;
     };
     privateControl.gamepadStop = () => {
       if (stopped) return; stopped = true;
