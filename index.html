@@ -1179,6 +1179,7 @@
   const tiles = new Map();
   const warned = new Set();
   let stream = null, curH = 1080, curFps = 30;
+  let shareRecoveryAttempted = false;
 
   function renderAvatarHtml(name, avatarUrl) {
     const safeAvatar = safeAvatarDataUrl(avatarUrl);
@@ -1718,6 +1719,22 @@
       if (!privateControl.conn?.open || privateControl.role !== 'controller' || control.active !== me.id) return;
       try { privateControl.conn.send({t:'control-gamepad-state', state}); } catch {}
     };
+    // Na TV box o controle remoto também pode aparecer como "gamepad".
+    // Ignora remotos quando há outro controle e passa a usar aquele em que
+    // um botão for apertado.
+    let activePadIndex = -1;
+    const pressedAny = p => Array.from(p.buttons || []).some(b => Number(b?.value ?? (b?.pressed ? 1 : 0)) > 0.5);
+    const pickPad = pads => {
+      const list = pads.filter(p => p && p.connected);
+      const others = list.filter(p => !/remote|virtual-search/i.test(p.id || ''));
+      const pool = others.length ? others : list;
+      let pick = pool.find(p => p.index === activePadIndex);
+      const pressed = pool.find(pressedAny);
+      if (pressed && !(pick && pressedAny(pick))) pick = pressed;
+      if (!pick) pick = pool.find(p => p.mapping === 'standard') || pool[0] || null;
+      activePadIndex = pick ? pick.index : -1;
+      return pick;
+    };
     const poll = now => {
       if (stopped || privateControl.role !== 'controller' || !privateControl.conn?.open || control.active !== me.id) return;
       let pads = [];
@@ -1729,7 +1746,7 @@
       // gatilhos=6/7). Alguns controles Bluetooth se registram como mais de um
       // "gamepad" ao mesmo tempo (uma interface de joystick de verdade e outra
       // genérica), e pegar a errada bagunça a numeração dos botões.
-      const pad = pads.find(item => item && item.connected && item.mapping === 'standard') || pads.find(item => item && item.connected) || null;
+      const pad = pickPad(pads);
       if (!pad) {
         if (lastPadIndex !== -1 || lastSent !== 'disconnected') {
           lastPadIndex = -1; lastSent = 'disconnected'; lastSentAt = now;
@@ -1762,7 +1779,7 @@
           const activeButtons = state.buttons.map((v,i)=>v>.08?`${i}:${v.toFixed(2)}`:null).filter(Boolean).join('  ') || 'nenhum';
           const activeAxes = state.axes.map((v,i)=>Math.abs(v)>.08?`${i}:${v.toFixed(2)}`:null).filter(Boolean).join('  ') || 'centro';
           if (status) status.textContent = `Controle detectado e transmitindo · ${state.id}`;
-          if (details) details.textContent = `Índice: ${state.index} | Mapeamento: ${state.mapping || 'genérico'}\nBotões ativos: ${activeButtons}\nEixos: ${activeAxes}`;
+          if (details) details.textContent = `Índice: ${state.index} | Mapeamento: ${state.mapping || 'genérico'}\nBotões ativos: ${activeButtons}\nEixos: ${activeAxes}\nControles vistos: ${pads.filter(p => p && p.connected).map(p => `${p.index}: ${p.id}`).join(' | ')}`;
         }
         if (lastOwnerStatus !== 'Controle conectado e enviando dados ao computador.') { lastOwnerStatus = 'Controle conectado e enviando dados ao computador.'; privateControlStatus(lastOwnerStatus); }
       }
@@ -1798,8 +1815,7 @@
       listEl.innerHTML = '';
       const rowEls = {};
       const readVals = () => {
-        const pads = Array.from(nav.getGamepads() || []);
-        const p = pads.find(x => x && x.connected);
+        const p = pickPad(Array.from(nav.getGamepads() || []));
         return p ? Array.from(p.buttons || []).map(b => Number(b?.value ?? (b?.pressed ? 1 : 0)) || 0) : [];
       };
       const stopCapture = () => { if (capRaf) cancelAnimationFrame(capRaf); capRaf = 0; capturingKey = null; };
@@ -1848,8 +1864,7 @@
         stopCapture();
         let padId = currentPadId;
         if (!padId) {
-          const pads = Array.from(nav.getGamepads() || []);
-          const p = pads.find(x => x && x.connected);
+          const p = pickPad(Array.from(nav.getGamepads() || []));
           if (p && p.id) padId = String(p.id);
         }
         if (padId) { savePadMap(padId, workingMap); currentPadId = padId; currentPadMap = workingMap; }
@@ -2650,7 +2665,8 @@
 
     const vt = stream.getVideoTracks()[0];
     try { vt.contentHint = $('mode').value; } catch {}
-    vt.onended = stopShare;
+    shareRecoveryAttempted = false;
+    vt.onended = handleShareTrackEnded;
 
     // Usa a altura curta escolhida (720p/1080p), mas calcula a largura
     // proporcional à captura real. Assim, 1600x720 permanece 1600x720
@@ -2772,6 +2788,58 @@
       $('audioDevField').classList.add('hidden');
     }
   };
+
+  // O Windows às vezes encerra sozinho a captura de uma tela inteira em uso
+  // (Windows Graphics Capture perde a sessão, ex.: ao interagir com a tela
+  // capturada, UAC, troca de GPU, etc.). Antes isso derrubava a transmissão
+  // inteira sem aviso. Agora tentamos recapturar automaticamente e trocar
+  // a faixa de vídeo nas chamadas já abertas, sem tirar ninguém da sala.
+  async function handleShareTrackEnded() {
+    if (!stream || shareRecoveryAttempted) return;
+    shareRecoveryAttempted = true;
+    toast('O Windows interrompeu a captura da tela. Tentando retomar automaticamente…', true);
+    const audioTracks = stream.getAudioTracks();
+    try {
+      const [h, fps] = $('quality').value.split(',').map(Number);
+      const reacquired = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: fps, max: fps }, cursor: $('cursor').value },
+        audio: false,
+        systemAudio: 'include'
+      });
+      const newVt = reacquired.getVideoTracks()[0];
+      try { newVt.contentHint = $('mode').value; } catch {}
+      newVt.onended = handleShareTrackEnded;
+      try {
+        const source = newVt.getSettings();
+        const sourceWidth = Math.max(2, source.width || window.screen.width || 1280);
+        const sourceHeight = Math.max(2, source.height || window.screen.height || 720);
+        const scale = Math.min(1, h / Math.min(sourceWidth, sourceHeight));
+        const targetWidth = Math.max(2, Math.round((sourceWidth * scale) / 2) * 2);
+        const targetHeight = Math.max(2, Math.round((sourceHeight * scale) / 2) * 2);
+        await newVt.applyConstraints({
+          width: { ideal: targetWidth, max: targetWidth },
+          height: { ideal: targetHeight, max: targetHeight },
+          frameRate: { max: fps }
+        });
+      } catch {}
+      const newStream = new MediaStream([newVt, ...audioTracks]);
+      outCalls.forEach(call => {
+        const pc = call.peerConnection;
+        const sender = pc && pc.getSenders().find(s => s.track && s.track.kind === 'video');
+        if (sender) sender.replaceTrack(newVt).catch(() => {});
+      });
+      stream = newStream;
+      const tile = tiles.get('local');
+      if (tile) { tile.video.srcObject = stream; tile.stream = stream; }
+      applyBitrates();
+      shareRecoveryAttempted = false;
+      toast('Transmissão retomada.');
+    } catch (e) {
+      shareRecoveryAttempted = false;
+      toast('A transmissão foi interrompida e não foi possível retomá-la automaticamente. Clique em "Compartilhar tela" para recomeçar.', true);
+      stopShare();
+    }
+  }
 
   function stopShare() {
     if (!stream) return;
