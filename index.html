@@ -581,6 +581,10 @@
     #gamepadCaptureDetails{font:11px ui-monospace,Consolas,monospace;color:#9da9c5;max-height:68px;overflow:auto;white-space:pre-wrap}
     #gamepadConnect{width:100%;padding:10px;border:0;border-radius:9px;background:linear-gradient(135deg,var(--acc),#178b80);color:white;font-weight:700;cursor:pointer}
     #gamepadConnect:disabled{opacity:.65;cursor:default}#privateControlView,#gamepadCapturePanel{overscroll-behavior:contain}
+    #privateInputModeBar{display:flex;gap:8px;align-self:flex-end;width:min(420px,100%)}
+    #privateInputModeBar button{flex:1;padding:9px 12px;font-size:.92em;background:rgba(12,16,29,.9);border:1px solid var(--border);color:var(--mut);box-shadow:none}
+    #privateInputModeBar button.active{background:linear-gradient(135deg,var(--acc),#178b80);color:#fff;border-color:transparent;box-shadow:0 6px 20px -4px var(--acc-glow)}
+    @media(max-width:600px){#privateInputModeBar{align-self:stretch;width:100%}}
     @media(max-width:600px){#gamepadCapturePanel{align-self:stretch;width:100%;max-height:26vh}}
     #padCalibrateOverlay{position:fixed;inset:0;z-index:9999;background:rgba(5,6,12,.92);display:flex;align-items:center;justify-content:center;padding:16px}
     #padCalibrateOverlay.hidden{display:none}
@@ -625,7 +629,7 @@
   #privateControlView:fullscreen .private-control-head strong,
   #privateControlView:fullscreen #privateControlStatus,
   #privateControlView:fullscreen .private-control-foot,
-  #privateControlView:fullscreen #gamepadCapturePanel { display:none !important; }
+  #privateControlView:fullscreen #gamepadCapturePanel, #privateControlView:fullscreen #privateInputModeBar { display:none !important; }
   #privateControlView:fullscreen #privateControlFullscreen { display:inline-flex; pointer-events:auto; }
   #privateControlView:fullscreen #privateControlExit { display:none; }
   @media (max-width:600px) {
@@ -771,6 +775,10 @@
   <div class="private-control-head"><strong><svg class="icn" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><path d="M5 3.2 15.4 9 10.6 10.1 9 15.4z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" fill="currentColor" fill-opacity=".15"/></svg> Controle remoto privado</strong><span id="privateControlStatus">Conectando ao computador…</span><button type="button" id="privateControlSound" class="sec">🔊 Som</button><button type="button" id="privateControlFullscreen" class="sec">⛶ Tela cheia</button><button id="privateControlExit" class="danger">Encerrar controle</button></div>
   <div id="privateControlViewport"><video id="privateControlVideo" autoplay playsinline tabindex="0"></video></div>
   <div class="private-control-foot">Clique na tela para enviar comandos. Teclas recebidas durante a sessão são encaminhadas ao computador. A atividade local do dono tem prioridade.</div>
+  <div id="privateInputModeBar" role="group" aria-label="Forma de controlar">
+    <button type="button" id="privateInputModeTecladoMouse">Teclado e mouse</button>
+    <button type="button" id="privateInputModeControle">Controle (gamepad)</button>
+  </div>
   <div id="gamepadCapturePanel" class="hidden" role="status" aria-live="polite">
   <strong><svg class="icn" viewBox="0 0 20 20" fill="none" xmlns="http://www.w3.org/2000/svg"><rect x="2" y="6.5" width="16" height="8" rx="4" stroke="currentColor" stroke-width="1.5"/><path d="M6 8.5v3.5M4.3 10.2h3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><circle cx="14.5" cy="9" r=".9" fill="currentColor"/><circle cx="12.5" cy="11.5" r=".9" fill="currentColor"/></svg> Controle remoto · Captura do gamepad</strong>
   <div id="gamepadCaptureStatus">Sessão privada conectada. Toque no botão para ativar a leitura do controle neste navegador.</div>
@@ -1536,6 +1544,7 @@
     $('privateControlView')?.classList.add('hidden');
     $('gamepadCapturePanel')?.classList.add('hidden');
     if ($('gamepadConnect')) { $('gamepadConnect').disabled = false; $('gamepadConnect').textContent = 'Ativar leitura do controle'; }
+    if (privateControl.keyboardStop) { privateControl.keyboardStop(); privateControl.keyboardStop = null; }
     if (privateControl.popup && !privateControl.popup.closed) { privateControl.popupClosing = true; try { privateControl.popup.close(); } catch {} }
     privateControl.popup = null; privateControl.popupVideo = null; privateControl.popupStatus = null; privateControl.popupClosing = false;
     if (reason && wasController) toast(reason, true);
@@ -1640,7 +1649,7 @@
         privateControlStatus(text);
       }
     });
-    conn.on('open', () => { if (privateControl.conn === conn && privateControl.role === 'controller') showGamepadCapturePanel(); });
+    conn.on('open', () => { if (privateControl.conn === conn && privateControl.role === 'controller') setPrivateInputMode(privateInputMode); });
     conn.on('close', () => { if (privateControl.conn === conn) stopPrivateControl('Conexão com o computador encerrada.'); });
     conn.on('error', () => { if (privateControl.conn === conn) stopPrivateControl('Falha na conexão privada.'); });
   }
@@ -1657,6 +1666,54 @@
     const status = $('gamepadCaptureStatus');
     if (status && !privateControl.gamepadStop) status.textContent = 'Sessão privada conectada. Toque em “Ativar leitura do controle” e pressione um botão do controle.';
   }
+
+  // Permite trocar, a qualquer momento durante a sessão, entre controlar com
+  // o gamepad OU com teclado+mouse juntos (nunca os dois grupos ao mesmo
+  // tempo, pra não disputar/atrapalhar um ao outro).
+  let privateInputMode = 'teclado_mouse';
+  function updatePrivateInputModeUI() {
+    const bC = $('privateInputModeControle'), bT = $('privateInputModeTecladoMouse');
+    bC?.classList.toggle('active', privateInputMode === 'controle');
+    bT?.classList.toggle('active', privateInputMode === 'teclado_mouse');
+    const panel = $('gamepadCapturePanel');
+    if (panel) panel.classList.toggle('hidden', privateInputMode !== 'controle' || privateControl.role !== 'controller');
+  }
+  function setPrivateInputMode(mode) {
+    if ((mode !== 'controle' && mode !== 'teclado_mouse') || privateControl.role !== 'controller') return;
+    privateInputMode = mode;
+    if (mode === 'controle') {
+      if (privateControl.keyboardStop) { privateControl.keyboardStop(); privateControl.keyboardStop = null; }
+      showGamepadCapturePanel();
+      startPrivateGamepadCapture();
+    } else {
+      if (privateControl.gamepadStop) privateControl.gamepadStop();
+      startPrivateKeyboardCapture();
+    }
+    updatePrivateInputModeUI();
+  }
+  function startPrivateKeyboardCapture() {
+    if (privateControl.keyboardStop) return; // já está rodando.
+    const routeKey = event => {
+      if (privateControl.role !== 'controller' || control.active !== me.id || privateInputMode !== 'teclado_mouse') return;
+      const target = event.target;
+      if (target && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName || ''))) return;
+      const vk = Number(event.keyCode || event.which || 0);
+      if (!vk) return;
+      sendPrivateInput({kind:'key', vk, up:event.type === 'keyup'});
+      if (event.cancelable) event.preventDefault();
+      event.stopPropagation();
+      if (event.stopImmediatePropagation) event.stopImmediatePropagation();
+    };
+    window.addEventListener('keydown', routeKey, true);
+    window.addEventListener('keyup', routeKey, true);
+    privateControl.keyboardStop = () => {
+      window.removeEventListener('keydown', routeKey, true);
+      window.removeEventListener('keyup', routeKey, true);
+      privateControl.keyboardStop = null;
+    };
+  }
+  $('privateInputModeControle')?.addEventListener('click', () => setPrivateInputMode('controle'));
+  $('privateInputModeTecladoMouse')?.addEventListener('click', () => setPrivateInputMode('teclado_mouse'));
 
   function startPrivateGamepadCapture() {
     const status = $('gamepadCaptureStatus');
@@ -1963,7 +2020,7 @@
     if (video.readyState >= 1) describePrivateStream();
     privateControlStatus('Recebendo vídeo privado…');
     video.focus({ preventScroll:true });
-    showGamepadCapturePanel();
+    setPrivateInputMode(privateInputMode);
     const mapPoint = event => {
       const rect = video.getBoundingClientRect();
       const vw = video.videoWidth || rect.width, vh = video.videoHeight || rect.height;
@@ -1979,15 +2036,17 @@
       privateMoveAt = now;
       sendPrivateInput({kind:'move',...point});
     };
-    video.onpointermove = event => sendPointerPosition(event);
+    video.onpointermove = event => { if (privateInputMode === 'teclado_mouse') sendPointerPosition(event); };
     video.onpointerdown = event => {
-      video.focus(); sendPointerPosition(event, true);
+      video.focus();
+      if (privateInputMode !== 'teclado_mouse') return;
+      sendPointerPosition(event, true);
       const button = event.button===2?'right':event.button===1?'middle':'left';
       sendPrivateInput({kind:'down',button}); event.preventDefault();
     };
-    video.onpointerup = event => { const button = event.button===2?'right':event.button===1?'middle':'left'; sendPrivateInput({kind:'up',button}); event.preventDefault(); };
+    video.onpointerup = event => { if (privateInputMode !== 'teclado_mouse') return; const button = event.button===2?'right':event.button===1?'middle':'left'; sendPrivateInput({kind:'up',button}); event.preventDefault(); };
     video.oncontextmenu = event => event.preventDefault();
-    video.onwheel = event => { sendPrivateInput({kind:'wheel',delta:Math.max(-1200,Math.min(1200,Math.round(-event.deltaY)))}); event.preventDefault(); };
+    video.onwheel = event => { if (privateInputMode !== 'teclado_mouse') return; sendPrivateInput({kind:'wheel',delta:Math.max(-1200,Math.min(1200,Math.round(-event.deltaY)))}); event.preventDefault(); };
     video.onkeydown = null;
     video.onkeyup = null;
     call.on('close', () => { if (privateControl.call === call) stopPrivateControl('Vídeo privado encerrado.'); });
