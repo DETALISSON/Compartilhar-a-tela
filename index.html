@@ -1,6 +1,44 @@
 <!doctype html>
 <html lang="pt-BR">
 <head>
+<script>
+/* TN-LOWLAT v1: baixa latencia do video (preferir H264, sem buffer extra no receptor) */
+(function(){
+  var RPC = window.RTCPeerConnection;
+  if (!RPC || RPC.__tnLL) return;
+  function tune(pc){
+    try {
+      pc.getTransceivers().forEach(function(t){
+        var s = t.sender;
+        if (!s || !s.track || s.track.kind !== 'video' || !t.setCodecPreferences || !window.RTCRtpSender || !RTCRtpSender.getCapabilities) return;
+        var caps = RTCRtpSender.getCapabilities('video');
+        if (!caps) return;
+        var c = caps.codecs;
+        var h = c.filter(function(x){ return /h264/i.test(x.mimeType); });
+        var o = c.filter(function(x){ return !/h264/i.test(x.mimeType); });
+        if (h.length) { try { t.setCodecPreferences(h.concat(o)); } catch (e) {} }
+      });
+    } catch (e) {}
+  }
+  function P(){
+    var pc = new (Function.prototype.bind.apply(RPC, [null].concat([].slice.call(arguments))))();
+    pc.addEventListener('track', function(e){
+      try {
+        var r = e.receiver;
+        if ('playoutDelayHint' in r) r.playoutDelayHint = 0;
+        if ('jitterBufferTarget' in r) r.jitterBufferTarget = 0;
+      } catch (err) {}
+    });
+    var co = pc.createOffer;
+    pc.createOffer = function(){ tune(pc); return co.apply(pc, arguments); };
+    return pc;
+  }
+  P.prototype = RPC.prototype;
+  P.__tnLL = true;
+  ['generateCertificate'].forEach(function(k){ if (RPC[k]) P[k] = RPC[k].bind(RPC); });
+  window.RTCPeerConnection = P;
+})();
+</script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
 <meta name="referrer" content="no-referrer">
@@ -346,6 +384,8 @@
     box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
   }
   .tile.big { grid-column: 1 / -1; }
+  .tile.native-tile-fullscreen { position: fixed; inset: 0; z-index: 2000; border-radius: 0; grid-column: auto; }
+  .tile.native-tile-fullscreen video { width: 100%; height: 100%; max-height: 100%; }
   .tile video { width: 100%; height: auto; display: block; aspect-ratio: auto; max-height: calc(100vh - 190px); object-fit: contain; background: #000; }
   .tag {
     position: absolute;
@@ -569,9 +609,9 @@
     #privateControlViewport{position:relative;flex:1;min-height:0;display:flex;align-items:center;justify-content:center;background:#020308;border:1px solid rgba(255,255,255,.12);border-radius:12px;overflow:hidden}
     #privateControlVideo{display:block;max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;outline:none;cursor:crosshair;touch-action:none;-webkit-user-select:none;user-select:none}
     #privateControlFullscreen{white-space:nowrap;padding:9px 12px}
-    #privateControlView:fullscreen{padding:10px;background:#05070d}
-    #privateControlView:fullscreen #privateControlViewport{border-radius:8px}
-    #privateControlView:fullscreen .private-control-head{min-height:38px}
+    #privateControlView:is(:fullscreen,.is-native-fullscreen){padding:10px;background:#05070d}
+    #privateControlView:is(:fullscreen,.is-native-fullscreen) #privateControlViewport{border-radius:8px}
+    #privateControlView:is(:fullscreen,.is-native-fullscreen) .private-control-head{min-height:38px}
     @media(max-width:600px){#privateControlView{padding:8px;gap:8px}#privateControlFullscreen{padding:8px 10px}.private-control-head{gap:7px}.private-control-head strong{font-size:13px}#privateControlStatus{font-size:11px}}
     .private-control-foot{font-size:12px;color:#9ba8bf;text-align:center}
     #gamepadCapturePanel{position:relative;align-self:flex-end;width:min(420px,100%);max-height:24vh;overflow:auto;padding:13px;border:1px solid rgba(34,195,180,.42);border-radius:14px;background:rgba(12,16,29,.97);color:#eef2ff;box-shadow:0 16px 48px rgba(0,0,0,.48);display:grid;gap:8px}
@@ -621,20 +661,20 @@
   }
 
   /* Tela cheia limpa: somente o vídeo; os controles reaparecem ao apontar/tocar no canto superior esquerdo. */
-  #privateControlView:fullscreen { padding:0 !important; gap:0 !important; background:#000 !important; }
-  #privateControlView:fullscreen #privateControlViewport { position:absolute; inset:0; width:100%; height:100%; min-height:0; border:0; border-radius:0; background:#000; }
-  #privateControlView:fullscreen #privateControlVideo { width:100%; height:100%; max-width:100%; max-height:100%; object-fit:contain; }
-  #privateControlView:fullscreen .private-control-head { position:absolute; z-index:5; top:12px; left:12px; right:12px; min-height:0; padding:9px 12px; border:1px solid rgba(255,255,255,.14); border-radius:13px; background:rgba(8,11,18,.88); backdrop-filter:blur(14px); opacity:0; visibility:hidden; transform:translateY(-8px); transition:opacity .16s ease,transform .16s ease,visibility .16s; pointer-events:none; }
-  #privateControlView:fullscreen.ui-revealed .private-control-head { opacity:1; visibility:visible; transform:none; pointer-events:auto; }
-  #privateControlView:fullscreen .private-control-head strong,
-  #privateControlView:fullscreen #privateControlStatus,
-  #privateControlView:fullscreen .private-control-foot,
-  #privateControlView:fullscreen #gamepadCapturePanel, #privateControlView:fullscreen #privateInputModeBar { display:none !important; }
-  #privateControlView:fullscreen #privateControlFullscreen { display:inline-flex; pointer-events:auto; }
-  #privateControlView:fullscreen #privateControlExit { display:none; }
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) { padding:0 !important; gap:0 !important; background:#000 !important; }
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) #privateControlViewport { position:absolute; inset:0; width:100%; height:100%; min-height:0; border:0; border-radius:0; background:#000; }
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) #privateControlVideo { width:100%; height:100%; max-width:100%; max-height:100%; object-fit:contain; }
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) .private-control-head { position:absolute; z-index:5; top:12px; left:12px; right:12px; min-height:0; padding:9px 12px; border:1px solid rgba(255,255,255,.14); border-radius:13px; background:rgba(8,11,18,.88); backdrop-filter:blur(14px); opacity:0; visibility:hidden; transform:translateY(-8px); transition:opacity .16s ease,transform .16s ease,visibility .16s; pointer-events:none; }
+  #privateControlView:is(:fullscreen,.is-native-fullscreen).ui-revealed .private-control-head { opacity:1; visibility:visible; transform:none; pointer-events:auto; }
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) .private-control-head strong,
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) #privateControlStatus,
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) .private-control-foot,
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) #gamepadCapturePanel, #privateControlView:is(:fullscreen,.is-native-fullscreen) #privateInputModeBar { display:none !important; }
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) #privateControlFullscreen { display:inline-flex; pointer-events:auto; }
+  #privateControlView:is(:fullscreen,.is-native-fullscreen) #privateControlExit { display:none; }
   @media (max-width:600px) {
-    #privateControlView:fullscreen .private-control-head { top:calc(8px + env(safe-area-inset-top)); left:8px; right:8px; }
-    #privateControlView:fullscreen #privateControlFullscreen { min-height:42px; }
+    #privateControlView:is(:fullscreen,.is-native-fullscreen) .private-control-head { top:calc(8px + env(safe-area-inset-top)); left:8px; right:8px; }
+    #privateControlView:is(:fullscreen,.is-native-fullscreen) #privateControlFullscreen { min-height:42px; }
   }
 
 </style>
@@ -1185,6 +1225,7 @@
   const outCalls = new Map();
   const inCalls = new Map();
   const tiles = new Map();
+  let nativeFullscreenTile = null;
   const warned = new Set();
   let stream = null, curH = 1080, curFps = 30;
   let shareRecoveryAttempted = false;
@@ -2055,6 +2096,14 @@
   const fullscreenButton = $('privateControlFullscreen');
   if (fullscreenButton) fullscreenButton.addEventListener('click', async () => {
     const target = $('privateControlView');
+    // No aplicativo, a tela cheia pedida pela API do HTML nem sempre é
+    // aplicada pelo Electron em alguns PCs. Usamos direto a tela cheia de
+    // verdade da janela, via ponte nativa, em vez de depender dessa API.
+    if (window.desktopWindow?.toggleFullscreen) {
+      try { await window.desktopWindow.toggleFullscreen(); }
+      catch (error) { privateControlStatus('Não foi possível ativar a tela cheia: ' + (error?.message || error)); }
+      return;
+    }
     try {
       if (document.fullscreenElement) await document.exitFullscreen();
       else if (target?.requestFullscreen) await target.requestFullscreen({ navigationUI:'hide' });
@@ -2064,27 +2113,37 @@
       privateControlStatus('Não foi possível ativar a tela cheia. Use o menu do navegador; a captura do controle continua ativa.');
     }
   });
+  if (window.desktopWindow?.onFullscreenChanged) {
+    window.desktopWindow.onFullscreenChanged(isFullscreen => {
+      $('privateControlView')?.classList.toggle('is-native-fullscreen', isFullscreen);
+      if (fullscreenButton) fullscreenButton.textContent = isFullscreen ? '⤤ Minimizar' : '⛶ Tela cheia';
+      if (!isFullscreen && nativeFullscreenTile) { nativeFullscreenTile.classList.remove('native-tile-fullscreen'); nativeFullscreenTile = null; }
+    });
+  }
   let fullscreenUiTimer = null;
   const privateView = $('privateControlView');
   function revealPrivateFullscreenUi() {
-    if (!privateView || document.fullscreenElement !== privateView) return;
+    if (!privateView || !isPrivateViewFullscreen()) return;
     privateView.classList.add('ui-revealed');
     clearTimeout(fullscreenUiTimer);
     fullscreenUiTimer = setTimeout(() => privateView.classList.remove('ui-revealed'), 2800);
+  }
+  function isPrivateViewFullscreen() {
+    return !!privateView && (document.fullscreenElement === privateView || privateView.classList.contains('is-native-fullscreen'));
   }
   privateView?.addEventListener('pointermove', event => {
     const nearTopLeft = event.clientX <= 190 && event.clientY <= 125;
     if (nearTopLeft) revealPrivateFullscreenUi();
   });
   privateView?.addEventListener('pointerdown', event => {
-    if (document.fullscreenElement === privateView && event.clientX <= 150 && event.clientY <= 95) {
+    if (isPrivateViewFullscreen() && event.clientX <= 150 && event.clientY <= 95) {
       revealPrivateFullscreenUi();
       event.preventDefault();
       event.stopPropagation();
     }
   }, true);
   document.addEventListener('fullscreenchange', () => {
-    const active = document.fullscreenElement === privateView;
+    const active = isPrivateViewFullscreen();
     if (fullscreenButton) fullscreenButton.textContent = active ? '⤢ Minimizar' : '⛶ Tela cheia';
     if (!active) { privateView?.classList.remove('ui-revealed'); clearTimeout(fullscreenUiTimer); }
   });
@@ -2644,7 +2703,20 @@
       ctl.appendChild(volume);
     }
     btn('⤢', 'Ampliar', () => el.classList.toggle('big'));
-    btn('⛶', 'Tela cheia', () => v.requestFullscreen && v.requestFullscreen());
+    btn('⛶', 'Tela cheia', () => {
+      // No aplicativo, a tela cheia pedida pela API do HTML nem sempre é
+      // aplicada pelo Electron em alguns PCs. Usamos a tela cheia nativa da
+      // janela (ponte própria) e expandimos este card pra ocupar tudo.
+      if (window.desktopWindow?.toggleFullscreen) {
+        const turningOn = !el.classList.contains('native-tile-fullscreen');
+        if (nativeFullscreenTile && nativeFullscreenTile !== el) nativeFullscreenTile.classList.remove('native-tile-fullscreen');
+        el.classList.toggle('native-tile-fullscreen', turningOn);
+        nativeFullscreenTile = turningOn ? el : null;
+        window.desktopWindow.toggleFullscreen();
+        return;
+      }
+      v.requestFullscreen && v.requestFullscreen();
+    });
     $('grid').appendChild(el);
     tiles.set(key, { el, call, video: v, updateVideoSize, stream: s });
     refreshEmpty(); renderPeople();
