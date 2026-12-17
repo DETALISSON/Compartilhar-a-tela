@@ -5,7 +5,7 @@
 /* TN-LOWLAT v1: baixa latencia do video (preferir H264, sem buffer extra no receptor) */
 (function(){
   var RPC = window.RTCPeerConnection;
-  if (!RPC || RPC.__tnLL) return;
+  return; /* TN-LOWLAT DESATIVADO: suspeita de interferir no envio da solicitacao */
   function tune(pc){
     try {
       pc.getTransceivers().forEach(function(t){
@@ -20,9 +20,43 @@
       });
     } catch (e) {}
   }
+  /* TN-STATS: painel temporario de diagnostico (canto inferior direito). Remover depois. */
+  function tnStats(pc){
+    var box = document.getElementById('tnStats');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'tnStats';
+      box.style.cssText = 'position:fixed;right:6px;bottom:6px;z-index:2147483647;font:11px/1.35 monospace;color:#9ff;background:rgba(0,0,0,.65);padding:5px 7px;border-radius:6px;pointer-events:none;white-space:pre';
+      (document.body || document.documentElement).appendChild(box);
+    }
+    var last = null;
+    var iv = setInterval(function(){
+      if (pc.connectionState === 'closed') { clearInterval(iv); return; }
+      pc.getStats().then(function(rep){
+        var inb = null, codec = {}, cand = null, pair = null;
+        rep.forEach(function(s){
+          if (s.type === 'inbound-rtp' && s.kind === 'video') inb = s;
+          if (s.type === 'codec') codec[s.id] = s;
+          if (s.type === 'candidate-pair' && (s.nominated || s.state === 'succeeded') && s.currentRoundTripTime != null) pair = s;
+        });
+        if (!inb) return;
+        var c = codec[inb.codecId] ? codec[inb.codecId].mimeType : '?';
+        var jb = inb.jitterBufferEmittedCount ? Math.round(inb.jitterBufferDelay / inb.jitterBufferEmittedCount * 1000) : 0;
+        var dec = inb.framesDecoded ? Math.round(inb.totalDecodeTime / inb.framesDecoded * 1000) : 0;
+        var fps = last ? Math.round((inb.framesDecoded - last.framesDecoded) / 2) : 0;
+        last = { framesDecoded: inb.framesDecoded };
+        var m = /Chrome\/(\d+)/.exec(navigator.userAgent);
+        box.textContent = 'codec ' + c + '  ' + (inb.frameWidth || 0) + 'x' + (inb.frameHeight || 0) + '  ' + fps + ' fps\n' +
+          'buffer ' + jb + ' ms   decod ' + dec + ' ms   perdidos ' + (inb.packetsLost || 0) + '\n' +
+          'rtt ' + (pair ? Math.round(pair.currentRoundTripTime * 1000) : '?') + ' ms   webview ' + (m ? m[1] : '?') + '\n' +
+          'hw ' + (inb.decoderImplementation || '?');
+      });
+    }, 2000);
+  }
   function P(){
     var pc = new (Function.prototype.bind.apply(RPC, [null].concat([].slice.call(arguments))))();
     pc.addEventListener('track', function(e){
+      try { if (e.track && e.track.kind === 'video') tnStats(pc); } catch (err) {}
       try {
         var r = e.receiver;
         if ('playoutDelayHint' in r) r.playoutDelayHint = 0;
@@ -1433,6 +1467,7 @@
 
     hubConn.on('data', m => {
       lastHub = Date.now();
+      try { if (m && typeof m.t === 'string' && m.t.indexOf('control-') === 0) window.desktopDiagnostics?.log?.(`hub->cliente ${m.t} de=${m.from} alvo=${m.target}`); } catch {}
       if (!m) return;
       if (m.t === 'peers') {
         if (!Array.isArray(m.list) || m.list.length > 17) return;
@@ -2377,6 +2412,7 @@
     $('myControlStatus').textContent = control.active === me.id ? 'Você recebeu autorização para controlar.' : (control.requestId ? 'Aguardando aprovação do dono do computador.' : '');
   }
   function handleControlPacket(m) {
+    try { if (m && typeof m.t === 'string' && m.t.indexOf('control-permission') === 0) window.desktopDiagnostics?.log?.(`pacote ${m.t} de=${m.from} alvo=${m.target} eu=${me.id} host=${isHost} desktop=${!!window.desktopControl?.isDesktopApp}`); } catch {}
     if (!m || typeof m.from !== 'string') return;
     if (m.t === 'control-permission-error') {
       if (m.requestId && m.requestId === control.permissionRequestId) {
