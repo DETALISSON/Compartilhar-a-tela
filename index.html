@@ -2012,8 +2012,12 @@
       $('padCalibrateCancel')?.addEventListener('click', onCancel);
       $('padCalibrateSave')?.addEventListener('click', onSave);
     }
-    privateControl.gamepadStop = () => {
+    const myStop = () => {
       if (stopped) return; stopped = true;
+      // Libera o "já está rodando": sem isso, voltar do modo teclado/mouse para
+      // controle (ou clicar em Ativar leitura) saía sem fazer nada.
+      if (privateControl.gamepadStop === myStop) privateControl.gamepadStop = null;
+      privateControl.runCalibration = null;
       try { if (raf) window.cancelAnimationFrame(raf); } catch {}
       window.removeEventListener('keydown', onControllerKeyDown, true);
       window.removeEventListener('keyup', onControllerKeyUp, true);
@@ -2026,6 +2030,7 @@
       if (status) status.textContent = 'Captura do controle encerrada.';
       if (button) { button.disabled = false; button.textContent = 'Ativar leitura do controle'; }
     };
+    privateControl.gamepadStop = myStop;
     if (button) { button.disabled = true; button.textContent = 'Leitura ativada'; button.blur(); }
     $('privateControlVideo')?.focus({ preventScroll:true });
     if (status) status.textContent = 'Procurando controle… pressione um botão para o navegador disponibilizá-lo.';
